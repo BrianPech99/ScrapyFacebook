@@ -1,0 +1,23 @@
+# Entorno virtual
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Variables de entorno y credenciales
+.env
+.env.*
+!.env.example
+
+# Perfil de Facebook, capturas, bases SQLite y archivos de entrada y salida
+/data/
+
+# Entornos de desarrollo
+.vscode/
+.idea/
+
+# Archivos temporales
+*.log
+.DS_Store
