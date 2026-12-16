@@ -1,5 +1,33 @@
 
 import re
+from urllib.parse import parse_qs, unquote, urlsplit
+
+
+DIRECT_URL = re.compile(
+    r"(?<![\w./@=:-])(?:https?://)?(?:wa\.me/|(?:api|web)\.whatsapp\.com/send/?\?)[^\s<>\"']+",
+    re.I
+)
+
+
+def extract_direct_links(text):
+    """Un enlace canónico por número. No guarda el mensaje prellenado."""
+    if not isinstance(text, str):
+        return []
+    found = {}
+    for raw in DIRECT_URL.findall(text):
+        raw = raw.rstrip(".,;:!?)]}…")
+        url = urlsplit(raw if "://" in raw else "https://" + raw)
+        if url.hostname == "wa.me":
+            token = re.fullmatch(r"/message/([A-Za-z0-9]{14})/?", url.path)
+            if token:
+                found["https://wa.me/message/" + token[1]] = None
+                continue
+            number = unquote(url.path[1:].removesuffix("/"))
+        else:
+            number = parse_qs(url.query).get("phone", [""])[0].strip()
+        if re.fullmatch(r"\+?[1-9][0-9]{6,14}", number):
+            found["https://wa.me/" + number.lstrip("+")] = None
+    return list(found)
 
 
 # Patrón para identificar enlaces de invitación
@@ -21,7 +49,8 @@ def extract_whatsapp_group_links(text):
     if not isinstance(text, str) or not text:
         return []
 
-    links = WHATSAPP_GROUP_PATTERN.findall(text)
+    links = ["https://chat.whatsapp.com/" + url.rsplit("/", 1)[1]
+             for url in WHATSAPP_GROUP_PATTERN.findall(text)]
 
     # Eliminar duplicados conservando el orden
     unique_links = list(dict.fromkeys(links))

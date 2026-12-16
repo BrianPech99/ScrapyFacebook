@@ -3,14 +3,27 @@ import csv
 from pathlib import Path
 
 from src.database import (
+    export_path,
+    direct_sources,
     get_all_links,
+    groups_due_today,
     count_records,
     DATABASE_PATH
 )
 
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-EXPORT_PATH = PROJECT_DIR / "data" / "whatsapp_links.csv"
+def export_direct(db_path=DATABASE_PATH):
+    contacts = direct_sources(db_path)
+    if not contacts:
+        return None
+    path = export_path(db_path, "contactos_directos.csv")
+    with path.open("w", newline="", encoding="utf-8-sig") as file:
+        writer = csv.writer(file)
+        writer.writerow(["direct_url", "source_count", "post_urls"])
+        for url, rows in contacts.items():
+            posts = [r["post_url"] for r in rows if r["post_url"].startswith(("https://", "http://"))]
+            writer.writerow([url, len(rows), " ".join(posts)])
+    return path
 
 
 def search_links(query, db_path=DATABASE_PATH):
@@ -45,7 +58,7 @@ def search_links(query, db_path=DATABASE_PATH):
 
 
 def export_links_csv(
-    output_path=EXPORT_PATH,
+    output_path=None,
     db_path=DATABASE_PATH
 ):
     """
@@ -54,7 +67,10 @@ def export_links_csv(
 
     results = get_all_links(db_path)
 
-    output_path = Path(output_path)
+    if not results:
+        print("Sin enlaces para exportar.")
+        return None, 0
+    output_path = Path(output_path) if output_path else export_path(db_path, "whatsapp_links.csv")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     columns = [
@@ -62,6 +78,7 @@ def export_links_csv(
         "invite_url",
         "platform",
         "source_group_name",
+        "group_url",
         "post_url",
         "post_text",
         "published_at",
@@ -128,6 +145,7 @@ def main():
         print("3. Exportar resultados a CSV")
         print("4. Mostrar estadísticas")
         print("5. Salir")
+        print("6. Ver grupos pendientes de revisión hoy")
 
         option = input("\nSelecciona una opción: ").strip()
 
@@ -157,6 +175,12 @@ def main():
         elif option == "4":
 
             show_statistics()
+
+        elif option == "6":
+            groups = groups_due_today()
+            print(f"Grupos por revisar: {len(groups)}")
+            for group in groups:
+                print(group["group_name"], group["group_url"])
 
         elif option == "5":
 

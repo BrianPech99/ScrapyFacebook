@@ -47,7 +47,7 @@ def check_facebook_session():
 
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE_DIR),
-            headless=False
+            headless=False, no_viewport=True, args=["--start-maximized"]
         )
 
         page = context.pages[0] if context.pages else context.new_page()

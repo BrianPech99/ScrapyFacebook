@@ -17,6 +17,27 @@ class TestProcessor(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_revision_diaria(self):
+        from src.database import connect_database, groups_due_today, save_groups
+        from src.group_extractor import parse_group
+        from src.processor import review_group
+
+        group = parse_group("Grupo", "https://www.facebook.com/groups/123/", "Público · 500 miembros")
+        save_groups([group], "prueba", "Cancun", self.db_path)
+        row, = groups_due_today(self.db_path)
+        a, b = ("https://chat.whatsapp.com/" + code for code in ("ABC", "DEF"))
+        posts = [{"post_url": "post1", "post_text": a}]
+        self.assertEqual(review_group(row, posts, self.db_path), [a])
+        self.assertFalse(groups_due_today(self.db_path))
+        with connect_database(self.db_path) as db:
+            db.execute("UPDATE facebook_groups SET last_scanned_at=datetime('now','-1 day')")
+        row, = groups_due_today(self.db_path)
+        posts[0]["post_text"] += " " + b
+        posts.append({"post_url": "post2", "post_text": a})
+        self.assertEqual(review_group(row, posts, self.db_path), [b])
+        self.assertEqual(review_group(row, posts, self.db_path), [])
+        self.assertEqual(count_records(self.db_path), (2, 3))
+
     def test_procesar_publicacion_con_enlaces(self):
 
         result = process_publication(

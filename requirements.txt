@@ -1,2 +1,7 @@
 playwright==1.66.0
 python-dotenv==1.2.4
+Flask==3.1.2
+Pillow==13.0.0
+zxing-cpp==3.2.2
+rapidocr-onnxruntime==1.4.4
+numpy==2.4.6

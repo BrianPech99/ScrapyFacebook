@@ -2,6 +2,7 @@
 import csv
 from pathlib import Path
 
+from src.database import INPUT_PATH
 from src.processor import process_publication
 
 
@@ -21,6 +22,8 @@ def import_publications_csv(csv_path):
     processed = 0
     detected_links = 0
     inserted_links = 0
+    new_invites = []
+    direct = set()
     errors = []
 
     required_columns = {
@@ -67,6 +70,8 @@ def import_publications_csv(csv_path):
                 processed += 1
                 detected_links += result["detected_links"]
                 inserted_links += result["inserted_links"]
+                new_invites.extend(result["new_invites"])
+                direct.update(result["direct_links"])
 
             except Exception as error:
                 errors.append({
@@ -78,13 +83,15 @@ def import_publications_csv(csv_path):
         "processed": processed,
         "detected_links": detected_links,
         "inserted_links": inserted_links,
+        "new_invites": new_invites,
+        "direct_links": sorted(direct),
         "errors": errors
     }
 
 
 if __name__ == "__main__":
 
-    csv_file = Path("data") / "publications_input.csv"
+    csv_file = INPUT_PATH
 
     result = import_publications_csv(csv_file)
 
@@ -92,7 +99,11 @@ if __name__ == "__main__":
     print("---------------------------")
     print(f"Publicaciones procesadas: {result['processed']}")
     print(f"Enlaces detectados: {result['detected_links']}")
-    print(f"Enlaces nuevos guardados: {result['inserted_links']}")
+    print(f"Contactos directos distintos: {len(result['direct_links'])}")
+    print(f"Nuevas apariciones guardadas: {result['inserted_links']}")
+    print(f"Invitaciones vistas por primera vez: {len(result['new_invites'])}")
+    for url in result["new_invites"]:
+        print(url)
     print(f"Errores: {len(result['errors'])}")
 
     for error in result["errors"]:

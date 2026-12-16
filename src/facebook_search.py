@@ -1,9 +1,13 @@
 
 from pathlib import Path
+import argparse
+
+from src.database import save_groups, SCREENSHOTS
+from src.group_extractor import extract_groups, export_groups
 
 from dotenv import load_dotenv
 from playwright.sync_api import (
-    sync_playwright,
+    sync_playwright, expect, Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError
 )
 
@@ -119,7 +123,7 @@ def select_groups(page):
             continue
 
     # Guardar evidencia si no se encontró.
-    debug_path = PROJECT_DIR / "data" / "groups_error.png"
+    debug_path = SCREENSHOTS / "groups_error.png"
 
     page.screenshot(
         path=str(debug_path),
@@ -133,66 +137,54 @@ def select_groups(page):
 
 
 # ==========================================
-# DIAGNÓSTICO DEL FILTRO PÚBLICO
+# ACTIVAR EL FILTRO DE GRUPOS PÚBLICOS
 # ==========================================
 
-def diagnose_public_filter(page):
-    print("\nDIAGNÓSTICO DEL FILTRO PÚBLICO")
-    print("--------------------------------")
+def select_public_filter(page, timeout=10000):
+    name = "Grupos públicos"
+    control = page.get_by_role("switch", name=name, exact=True).or_(
+        page.get_by_role("checkbox", name=name, exact=True)
+    ).or_(page.get_by_role("button", name=name, exact=True))
 
-    elements = page.get_by_text(
-        "Grupos públicos",
-        exact=True
-    )
+    # Si la etiqueta está separada, limitar la búsqueda a su fila.
+    label = page.get_by_text(name, exact=True).filter(visible=True)
+    row = label.locator("xpath=ancestor-or-self::*[normalize-space(.)='Grupos públicos']")
 
-    total = elements.count()
-    print(f"Coincidencias encontradas: {total}")
+    try:
+        label.or_(control).first.wait_for(state="visible", timeout=timeout)
+        if not control.count():
+            control = row.and_(page.locator("[aria-checked], [aria-pressed]")).or_(
+                row.locator("[aria-checked], [aria-pressed], input[type=checkbox]")
+            ).filter(visible=True)
 
-    if total == 0:
-        print("No se encontró el texto Grupos públicos.")
-        return
+        control.first.wait_for(state="visible", timeout=timeout)
+        if control.count() != 1:
+            print("Hay varios controles posibles para Grupos públicos.")
+            return False
 
-    for i in range(total):
-        element = elements.nth(i)
-        print(f"\nElemento {i + 1}")
-
-        try:
-            print("Visible:", element.is_visible())
-            print(
-                "Etiqueta:",
-                element.evaluate("(el) => el.tagName")
-            )
-            print(
-                "Rol:",
-                element.get_attribute("role")
-            )
-            print(
-                "ARIA checked:",
-                element.get_attribute("aria-checked")
-            )
-            print(
-                "ARIA pressed:",
-                element.get_attribute("aria-pressed")
-            )
-            print(
-                "ARIA label:",
-                element.get_attribute("aria-label")
-            )
-            print(
-                "HTML:",
-                element.evaluate(
-                    "(el) => el.outerHTML"
-                )[:1000]
-            )
-        except Exception as error:
-            print("Error leyendo elemento:", error)
+        if control.evaluate("el => el.matches('input[type=checkbox]')"):
+            control.check(timeout=timeout)
+            expect(control).to_be_checked(timeout=timeout)
+        else:
+            attr = "aria-checked" if control.get_attribute("aria-checked", timeout=timeout) is not None else "aria-pressed"
+            state = control.get_attribute(attr, timeout=timeout)
+            if state == "false":
+                control.click(timeout=timeout)
+            elif state != "true":
+                print("El interruptor no indica si está activo.")
+                return False
+            expect(control).to_have_attribute(attr, "true", timeout=timeout)
+        return True
+    except (PlaywrightError, AssertionError) as error:
+        print(f"No se pudo verificar Grupos públicos: {error}")
+        return False
 
 
 # ==========================================
 # REALIZAR BÚSQUEDA
 # ==========================================
 
-def search_public_groups(keyword, location):
+def search_public_groups(keyword, location, limit=10, interactive=True):
 
     search_query = f"{keyword} {location}"
 
@@ -235,7 +227,7 @@ def search_public_groups(keyword, location):
                 print("ERROR: No se encontró el buscador.")
 
                 debug_path = (
-                    PROJECT_DIR / "data" / "facebook_search_debug.png"
+                    SCREENSHOTS / "facebook_search_debug.png"
                 )
 
                 page.screenshot(
@@ -245,6 +237,8 @@ def search_public_groups(keyword, location):
 
                 print(f"Captura guardada en: {debug_path}")
 
+                if not interactive:
+                    raise ValueError("No se encontró el buscador. Revisa la sesión.")
                 input("\nPresiona ENTER para cerrar...")
                 return
 
@@ -269,32 +263,34 @@ def search_public_groups(keyword, location):
             groups_selected = select_groups(page)
 
             if not groups_selected:
-
+                if not interactive:
+                    raise ValueError("No se pudo abrir la sección Grupos.")
                 input("\nPresiona ENTER para cerrar...")
                 return
 
-            # Esperar a que carguen los resultados
-            # específicos de grupos.
-            page.wait_for_timeout(7000)
+            print('\nActivando el filtro Grupos públicos...')
+            active = select_public_filter(page)
+            if active:
+                groups = extract_groups(page, limit)
+                if groups:
+                    new = save_groups(groups, keyword, location)
+                    print(f"Grupos nuevos: {new}. Actualizados: {len(groups) - new}.")
+                    for group in groups:
+                        print(group["group_name"], group["members_text"] or "Sin cifra", group["group_url"])
+                    try:
+                        print("CSV:", export_groups())
+                    except OSError as error:
+                        print(f"Datos guardados en SQLite. Error de exportación: {error}")
+                else:
+                    print("No se identificaron tarjetas públicas. Revisa la captura.")
+            else:
+                print("Se omitió la recopilación porque el filtro no se confirmó.")
 
-            print("\nSección de grupos cargada.")
-
-            # ==================================
-            # DIAGNÓSTICO GRUPOS PÚBLICOS
-            # ==================================
-
-            print("\nLocalizando el filtro Grupos públicos...")
-
-            page.wait_for_timeout(3000)
-
-            diagnose_public_filter(page)
-
-            # ==================================
             # GUARDAR CAPTURA
             # ==================================
 
             debug_path = (
-                PROJECT_DIR / "data" / "public_filter_debug.png"
+                SCREENSHOTS / "public_filter_debug.png"
             )
 
             page.screenshot(
@@ -310,13 +306,17 @@ def search_public_groups(keyword, location):
             # ==================================
 
             print("\n===================================")
-            print(" DIAGNÓSTICO COMPLETADO")
+            print("Grupos públicos: activo" if active else "Grupos públicos: sin confirmar")
             print("===================================")
 
             print(f"Palabra clave: {keyword}")
             print(f"Ubicación: {location}")
             print("Categoría: Grupos")
 
+            if not interactive:
+                if not active:
+                    raise ValueError("No se pudo confirmar el filtro público.")
+                return f"{len(groups)} grupos encontrados, {new if groups else 0} nuevos."
             print("\nEl navegador permanecerá abierto.")
 
             input("\nPresiona ENTER para finalizar...")
@@ -336,6 +336,11 @@ if __name__ == "__main__":
     print(" BUSCADOR DE GRUPOS DE FACEBOOK")
     print("===================================")
 
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=10, help="Máximo de grupos públicos")
+    args = parser.parse_args()
+    if args.limit < 1:
+        parser.error("--limit debe ser positivo")
     keyword = input("\nPalabra clave: ").strip()
 
     location = input("Ciudad o estado: ").strip()
@@ -346,4 +351,4 @@ if __name__ == "__main__":
 
     else:
 
-        search_public_groups(keyword, location)
+        search_public_groups(keyword, location, args.limit)

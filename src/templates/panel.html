@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ nav[page][0] }} · ScrapyFacebook</title>
+<link rel="stylesheet" href="/static/vendor/bootstrap.min.css"><link rel="stylesheet" href="/static/panel.css">
+<script defer src="/static/vendor/lucide.min.js"></script><script defer src="/static/vendor/chart.umd.js"></script><script defer src="/static/panel.js"></script></head>
+{% macro icon(name) %}<i data-lucide="{{name}}"></i>{% endmacro %}
+{% macro csrf() %}<input type="hidden" name="_token" value="{{token}}">{% endmacro %}
+{% macro btn(text,ico='play') %}<button class="btn btn-primary" type="submit">{{icon(ico)}}{{text}}</button>{% endmacro %}
+{% macro num(key,label,min=1) %}<label>{{label}}<input class="form-control" type="number" name="{{key}}" min="{{min}}" value="{{opts[key]}}" required></label>{% endmacro %}
+{% macro limits() %}{{num('groups','Grupos por lote')}}{{num('posts','Publicaciones por búsqueda')}}{{num('scrolls','Desplazamientos',0)}}{{num('idle','Lecturas sin novedades')}}{% endmacro %}
+{% macro groupselect(prompt) %}<select name="group" class="form-select"><option value="">{{prompt}}</option>{% for g in groups if g.status!='skipped' %}<option value="{{g.id}}" {{'selected' if request.args.get('id')==g.id|string}}>{{g.group_name}} · #{{g.id}}</option>{% endfor %}</select>{% endmacro %}
+{% macro badge(state) %}<span class="pill {{'good' if state in [active,'Finalizada','Revisado'] else 'bad' if state in ['Error','Inválido'] else 'wait'}}">{{state}}</span>{% endmacro %}
+{% macro filter(placeholder) %}<div class="search">{{icon('search')}}<input class="form-control" type="search" id="query" placeholder="{{placeholder}}" aria-label="{{placeholder}}"></div>{% endmacro %}
+{% macro invite_table(items,short=false) %}
+<div class="table-responsive"><table class="table align-middle mb-0"><thead><tr><th>Grupo de WhatsApp</th><th>Categoría</th><th>Verificación</th><th>Fuentes</th><th>Enlace</th></tr></thead><tbody>
+{% for r in items %}<tr data-row data-state="{{r.verification_status}}" data-category="{{r.category}}" data-query="{{r.url}} {{r.sources|map(attribute='source_group_name')|join(' ')}}">
+<td><div class="identity"><span class="avatar color{{loop.index0%5}}">{{icon('message-circle')}}</span><div><b class="truncate" title="{{r.group_name or 'Sin nombre'}}">{{r.group_name or 'Sin nombre'}}</b><small>{{r.url[-8:]}} · {{r.sources[0].detected_at[:10]}}</small></div></div></td>
+<td>{% if not short and r.check_count %}<details><summary>{{r.category}}</summary><small>{{r.category_reason or 'Sin nombre confirmado'}}</small>
+<form action="/categoria" method="post">{{csrf()}}<input type="hidden" name="url" value="{{r.url}}">
+<select aria-label="Editar categoría" class="form-select my-2" name="category"><option value="">Automática</option>{% for c in categories %}<option {{'selected' if r.category_reason=='Manual' and c==r.category}}>{{c}}</option>{% endfor %}</select>{{btn('Guardar','check')}}</form></details>
+{% else %}{{r.category}}{% endif %}</td><td>{{badge(r.verification_status)}}{% if not short %}<small title="{{r.verification_message or ''}}">{{r.last_checked_at or 'Pendiente'}}{{' UTC' if r.last_checked_at}}</small>{% endif %}</td>
+<td><details><summary>{{r.sources|length}} pub.</summary>{% for s in r.sources %}<a class="source" target="_blank" rel="noopener noreferrer" href="{{safe(s.post_url)}}">{{s.source_group_name}} {{icon('external-link')}}</a>{% if s.method %}<small>{{s.method}}</small>{% endif %}{% endfor %}</details></td>
+<td><button class="copy" data-copy="{{r.url}}" title="Copiar invitación" aria-label="Copiar invitación">{{icon('copy')}}</button><a class="copy" href="{{safe(r.url)}}" target="_blank" rel="noopener noreferrer" aria-label="Ver invitación" title="Ver invitación">{{icon('arrow-up-right')}}</a></td></tr>
+{% else %}<tr><td colspan="5">Aún no hay invitaciones registradas.</td></tr>{% endfor %}</tbody></table></div>
+{% endmacro %}
+<body data-page="{{page}}" data-busy="{{busy|int}}">
+<aside><a href="/" class="brand"><span>{{icon('layers')}}</span>ScrapyFacebook</a>
+<nav>{% for key,(title,ico) in nav.items() %}
+{% if loop.index in [1,5,9] %}<small>{{ {1:'Espacio de trabajo',5:'WhatsApp',9:'Sistema'}[loop.index]}}</small>{% endif %}
+<a href="/{{key}}" class="{{'selected' if key==page}}">{{icon(ico)}}{{title}}{% if key=='invitaciones' %}<em>{{invites|length}}</em>{% endif %}</a>{% endfor %}</nav>
+<div class="local">{{icon('database')}}<div>SQLite<small>Base de datos local</small></div><span></span></div></aside>
+<div class="workspace"><header><button id="hamburger" aria-label="Menú">{{icon('menu')}}</button>{{icon('panels-top-left')}} Panel local {{icon('chevron-right')}} <b>{{nav[page][0]}}</b>
+<a id="activity" href="/historial" class="ms-auto"><i></i>{{'Tarea en curso' if busy else 'Sistema listo'}}</a></header>
+<main>
+{% for msg in get_flashed_messages() %}<div class="alert alert-info">{{msg}}</div>{% endfor %}
+{% if busy or (page=='historial' and last_scan) %}
+<section class="box scan-status mb-3" aria-live="polite">
+<a href="/historial" id="progress">{{'Procesando…' if busy else 'Último escaneo · ' ~ jobs[0].state}}</a>
+<div id="scanStats" data-initial='{{last_scan|tojson}}' hidden>
+<div class="scan-line"><b id="scanCount"></b><strong id="scanPercent"></strong></div>
+<div class="progress" role="progressbar" aria-label="Grupos procesados" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="progress-bar" id="scanBar"></div></div>
+<div id="scanCurrent"></div><div id="scanTerm"></div>
+<div id="scanImages"></div>
+<div class="scan-line"><span id="scanNew"></span><span id="scanErrors"></span></div>
+</div></section>{% endif %}
+<div class="heading"><div><h1>{{'Resumen general' if page=='inicio' else nav[page][0]}}</h1>
+<p>{{dict(inicio='Actividad de tus grupos e invitaciones de WhatsApp.', buscar='Encuentra grupos públicos por tema y ubicación.',grupos='Consulta el origen de las invitaciones y el estado de revisión.',escanear='Busca enlaces en publicaciones públicas de los grupos registrados.',contactos='Enlaces públicos que apuntan a un número. Pueden ser personales o comerciales.',invitaciones='Cada enlace aparece una sola vez, con sus publicaciones de origen.',verificar='Consulta vistas previas públicas sin unirte a los grupos.',categorias='Clasificación estimada a partir del último nombre confirmado.',historial='Últimas 100 tareas iniciadas desde este panel. Horario local.',archivos='Exporta registros de SQLite o procesa publicaciones de un archivo.',ajustes='Valores iniciales para las próximas búsquedas desde este panel.')[page]}}</p></div>
+{% if page in ['inicio','grupos'] %}<a class="btn btn-primary" href="/buscar">{{icon('plus')}}Nueva búsqueda</a>{% elif page=='invitaciones' %}<form action="/descargar/invitaciones" method="post">{{csrf()}}{{btn('Exportar CSV','download')}}</form>{% endif %}</div>
+{% if page=='inicio' %}
+<div class="metrics">{% for title,n,ico,href in [('Grupos de Facebook',groups|length,'users','grupos'),('Publicaciones',posts,'files','archivos'),('Invitaciones únicas',invites|length,'link-2','invitaciones'),('Por revisar hoy',due|length,'calendar-clock','grupos?estado=pendiente')] %}
+<a class="box metric" href="/{{href}}"><span class="tile color{{loop.index0}}">{{icon(ico)}}</span><div>{{title}}<strong>{{n}}</strong></div></a>{% endfor %}</div>
+<div class="charts"><section class="box"><div class="line"><h2>Invitaciones por categoría</h2><a href="/categorias">Ver todas {{icon('arrow-right')}}</a></div>
+<div class="plot"><canvas id="bars" aria-label="Categorías principales" data-series='{{cats.most_common(6)|tojson}}'></canvas></div></section>
+<section class="box"><div class="line"><h2>Estado de verificación</h2><a href="/verificar" aria-label="Verificar">{{icon('arrow-up-right')}}</a></div>
+<div class="donut"><canvas id="ring" data-series='{{states.most_common()|tojson}}'></canvas><div><strong>{{invites|length}}</strong>Invitaciones</div></div>
+{% for label,count in states.most_common() %}<div class="legend"><i class="dot d{{loop.index0}}"></i>{{label}}<b>{{count}}</b><span>{{(100*count/(invites|length))|round|int}}%</span></div>{% endfor %}</section></div>
+<section class="box"><div class="line"><h2>Invitaciones recientes</h2><a href="/invitaciones">Ver todas {{icon('arrow-right')}}</a></div>{{invite_table(invites[:6],true)}}</section>
+{% elif page=='grupos' %}
+<section class="box"><div class="filters">{{filter('Buscar grupo, tema o ciudad')}}<select id="state" class="form-select" aria-label="Revisión"><option value="">Todos los estados</option><option value="pendiente">Por revisar hoy</option><option value="completo">Revisados</option></select><b id="count"></b></div>
+<div class="table-responsive"><table class="table align-middle"><thead><tr><th>Grupo público</th><th>Miembros</th><th>Invitaciones</th><th>Estado</th><th></th></tr></thead><tbody>
+{% for g in groups %}<tr data-row data-state="{{'pendiente' if g.id in due else 'completo' if g.status=='completed' else g.status}}"><td><a href="{{safe(g.group_url)}}" target="_blank" rel="noopener noreferrer" class="truncate">{{g.group_name}}</a><small>{{g.keyword}} · {{g.location}}</small></td><td>{{g.members_text or '—'}}</td><td>{{g.total}}</td><td>{{badge('Error' if g.status=='error' else 'Pendiente' if g.id in due else 'Revisado' if g.status=='completed' else g.status)}}</td><td><a href="/escanear?id={{g.id}}">Escanear {{icon('arrow-right')}}</a></td></tr>{% endfor %}
+</tbody></table></div></section>
+{% elif page=='contactos' %}
+<section class="box">
+<div class="filters"><input id="textSearch" type="search" class="form-control flex-fill w-auto" placeholder="Buscar por número o grupo de origen" aria-label="Buscar contactos">
+<form method="post" action="/descargar/contactos">{{csrf()}}{{btn('Exportar CSV','download')}}</form></div>
+<div class="pad pt-0"><b>{{contacts|length}} contactos únicos</b>
+{% for url,rows in contacts.items() %}
+<div class="post"><div class="scan-line"><b>{{url}}</b><button class="copy" data-copy="{{url}}" aria-label="Copiar enlace">{{icon('copy')}} Copiar</button></div>
+{% for row in rows %}<div><a href="{{safe(row.post_url)}}" target="_blank" rel="noopener noreferrer">{{row.source_group_name or 'Publicación'}} {{icon('external-link')}}</a> · {{row.detected_at}} UTC {% if row.method %}· {{row.method}}{% endif %}</div>{% endfor %}</div>
+{% else %}<p>Los enlaces directos aparecerán aquí al escanear grupos o importar publicaciones.</p>{% endfor %}
+</div></section>
+{% elif page=='invitaciones' %}
+<section class="box"><div class="filters">{{filter('Buscar nombre, enlace o grupo')}}<select id="category" class="form-select" aria-label="Categoría"><option value="">Todas las categorías</option>{% for c in cats|sort %}<option>{{c}}</option>{% endfor %}</select><select id="state" class="form-select" aria-label="Verificación"><option value="">Todos los estados</option>{% for s in states %}<option>{{s}}</option>{% endfor %}</select><b id="count"></b></div>{{invite_table(invites)}}</section>
+<details class="box pad mt-3"><summary>Buscar en todas las publicaciones con enlaces, incluidas las importadas</summary><input id="textSearch" class="form-control my-3" placeholder="Texto, plataforma, grupo o enlace" aria-label="Buscar por texto">{% for s in sources %}<div class="post"><b>{{s.source_group_name}}</b> · {{s.invite_url}}<p>{{s.post_text}}</p><a href="{{safe(s.post_url)}}" target="_blank" rel="noopener noreferrer">{{s.post_url}}</a></div>{% endfor %}</details>
+{% elif page in ['buscar','escanear','ajustes'] %}
+<div class="formgrid"><form class="box pad" method="post" action="{{'/guardar' if page=='ajustes' else '/ejecutar/'+page}}">{{csrf()}}
+<h2>{{'Criterios de búsqueda' if page=='buscar' else 'Preferencias del panel' if page=='ajustes' else 'Preparar escaneo'}}</h2>
+{% if page=='buscar' %}<label>Palabra clave<input required class="form-control" name="keyword" placeholder="Ej. Motos"></label><label>Ciudad o estado<input required class="form-control" name="location" placeholder="Ej. Cancún"></label>{% endif %}
+{% if page!='escanear' %}{{num('limit','Máximo de grupos por búsqueda')}}{% endif %}
+{% if page=='escanear' %}
+<label>Grupos que se van a escanear<select class="form-select" name="scope" id="scope">
+<option value="all">Todos los pendientes ({{due|length}})</option>
+<option value="limit" {{'selected' if not request.args.get('id')}}>Cantidad de pendientes ({{due|length}} disponibles)</option>
+<option value="single" {{'selected' if request.args.get('id')}}>Un grupo específico</option>
+<option value="manual">Seleccionar varios grupos</option></select></label>
+<label id="singleGroup" hidden>Grupo de Facebook{{groupselect('Selecciona un grupo')}}</label>
+<fieldset id="manualGroups" hidden>
+<input type="search" id="groupFilter" class="form-control" placeholder="Filtrar por nombre o ciudad" aria-label="Filtrar grupos">
+<div class="scan-line"><button type="button" id="markVisible">Marcar visibles</button><button type="button" id="clearGroups">Desmarcar todos</button></div>
+<div class="group-list">{% for g in groups if g.status!='skipped' %}
+<label><input type="checkbox" class="form-check-input" name="group_ids" value="{{g.id}}"><span>{{g.group_name}}<small>{{g.location or ''}} · {{'Pendiente' if g.id in due else 'Revisado'}} · #{{g.id}}</small></span></label>
+{% endfor %}</div><small id="picked" aria-live="polite"></small></fieldset>
+<label>Modo<select class="form-select" name="mode" id="mode"><option value="standard">Estándar · 8 frases</option><option value="deep">Profundo · 13 frases</option><option value="custom">Solo mis frases</option><option value="first">Primera invitación · un grupo</option><option value="feed">Recorrer el muro</option></select></label>
+<label>Frases separadas por comas<input class="form-control" name="terms" placeholder="Opcional · se añaden a las predeterminadas"></label>{% endif %}
+{% if page!='buscar' %}<div class="limits">{{limits()}}</div>
+<fieldset class="border rounded-3 p-3 mb-3">
+<legend class="float-none w-auto fs-6 fw-semibold px-2">Lectura de imágenes</legend>
+<input type="hidden" name="image_options" value="1">
+{% for key, label in [('qr','Códigos QR · ZXing'),('ocr','Texto en imágenes · RapidOCR')] %}
+<div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" name="{{key}}" id="{{key}}" value="1" {{'checked' if opts[key]}}>
+<label for="{{key}}" class="form-check-label mb-0">{{label}}</label></div>
+{% endfor %}
+{{num('images','Máximo de imágenes por grupo',0)}}
+<small>El límite se comparte entre todas las frases. Usa 0 para omitir imágenes. El OCR tarda más y puede confundir caracteres. Revisa sus enlaces en la publicación de origen.</small>
+</fieldset>{% endif %}
+{{btn('Guardar cambios','save') if page=='ajustes' else btn('Buscar grupos','search') if page=='buscar' else btn('Iniciar escaneo')}}</form>
+<div>{% if page=='buscar' %}<section class="box pad"><h2>Sesión de Facebook</h2><p>Se abrirá Chromium con el perfil local. Inicia sesión manualmente si es necesario y cierra esa pestaña al terminar.</p><form method="post" action="/ejecutar/sesion">{{csrf()}}{{btn('Revisar sesión','external-link')}}</form></section>
+{% else %}<section class="box pad"><h2>Frases predeterminadas</h2><p>{{terms|join(' · ')}}</p><h2>Adicionales del modo profundo</h2><p>{{extra|join(' · ')}}</p><p>El modo personalizado usa únicamente tus frases. Los lotes y el recorrido del muro actualizan la revisión diaria. En un grupo específico puedes repetir la búsqueda por frases sin cambiar esa fecha.</p></section>{% endif %}</div></div>
+{% elif page=='verificar' %}
+<div class="formgrid"><form method="post" class="box pad" action="/ejecutar/verificar">{{csrf()}}<h2>Verificar enlaces</h2><label>Invitaciones<select class="form-select" name="mode"><option value="new">Solo pendientes</option><option value="all">Todas</option><option value="previous">Repetir verificaciones anteriores</option></select></label><p>La vista previa permite identificar el nombre. No garantiza que sea posible ingresar.</p>{{btn('Iniciar verificación','shield-check')}}</form>
+<section class="box pad"><h2>Último estado por enlace</h2>{% for s,n in states.most_common() %}<a class="item" href="/invitaciones?estado={{s|urlencode}}">{{s}}<b>{{n}}</b></a>{% endfor %}</section></div>
+{% elif page=='categorias' %}
+<section class="box pad"><form method="post" action="/ejecutar/clasificar">{{csrf()}}{{btn('Reclasificar por nombre','refresh-cw')}}</form>{% for c,n in cats.most_common() %}<a class="item" href="/invitaciones?categoria={{c|urlencode}}">{{c}}<b>{{n}} {{icon('chevron-right')}}</b></a>{% endfor %}</section>
+{% elif page=='historial' %}
+<section class="box pad">
+{% if errors.total %}
+<form method="post" action="/historial/errores/todos" class="item pt-0" data-confirm="¿Eliminar los {{errors.total}} registros con error de todo el historial, incluidos los que no están visibles? Se conservarán los datos recopilados.">
+{{csrf()}}<input type="hidden" name="last_error" value="{{errors.last_id}}">
+<b>Errores en todo el historial: {{errors.total}}</b>
+<button class="btn btn-outline-danger">{{icon('trash-2')}}Limpiar errores</button>
+</form>
+{% endif %}
+{% for j in jobs %}
+<div class="item"><div><b>{{j.label}}</b><small>{{j.localtime}} · <span {{'id=latest' if loop.first}}>{{j.detail}}</span></small></div>
+<div class="d-flex align-items-center gap-2">{{badge(j.state)}}
+{% if j.state=='Error' %}
+<form method="post" action="/historial/errores/{{j.id}}" data-confirm="¿Eliminar del historial el error de «{{j.label}}» del {{j.localtime}}? Se conservarán los datos recopilados.">
+{{csrf()}}<button class="btn btn-outline-danger py-1 px-2" title="Eliminar este error" aria-label="Eliminar error de {{j.label}} del {{j.localtime}}">{{icon('trash-2')}}</button>
+</form>
+{% endif %}</div></div>
+{% else %}Las tareas que inicies desde la web aparecerán aquí.{% endfor %}
+</section>
+{% elif page=='archivos' %}
+<div class="formgrid"><section class="box pad"><h2>Exportaciones</h2>{% for kind,title in [('grupos','Grupos de Facebook'),('fuentes','Enlaces y publicaciones'),('contactos','Contactos directos'),('invitaciones','Invitaciones únicas')] %}<form class="item" method="post" action="/descargar/{{kind}}">{{csrf()}}<div>{{title}}{% if kind=='invitaciones' %}{{groupselect('Todos los grupos')}}{% endif %}</div>{{btn('CSV','download')}}</form>{% endfor %}</section>
+<form class="box pad" action="/importar" method="post" enctype="multipart/form-data">{{csrf()}}<h2>Importar publicaciones</h2><p>CSV en UTF-8 con las columnas platform, post_url y post_text. Si dejas el campo vacío se usará publications_input.csv de la carpeta imports.</p><input type="file" class="form-control mb-3" name="csv" accept=".csv" aria-label="Archivo CSV">{{btn('Importar','upload')}}</form></div>
+{% endif %}
+</main></div><div id="notice" role="status" hidden></div></body></html>

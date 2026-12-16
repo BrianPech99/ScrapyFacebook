@@ -1,10 +1,17 @@
 
 import unittest
 
-from src.whatsapp_links import extract_whatsapp_group_links
+from src.whatsapp_links import extract_whatsapp_group_links, extract_direct_links
 
 
 class TestWhatsAppLinks(unittest.TestCase):
+    def test_direct_urls(self):
+        self.assertEqual(extract_direct_links("https://wa.me/message/ABCDEFGHIJKLMN?src=qr"),
+                         ["https://wa.me/message/ABCDEFGHIJKLMN"])
+        self.assertEqual(extract_direct_links(
+            "wa.me/+12025550123, https://web.whatsapp.com/send?text=x&phone=%2B12025550123 "
+            "https://wa.me/message/Abc wa.me/1234 example.wa.me/12025550124 12025550125"
+        ), ["https://wa.me/12025550123"])
 
     def test_detectar_un_enlace(self):
 
