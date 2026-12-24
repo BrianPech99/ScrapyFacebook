@@ -76,10 +76,24 @@
 {% elif page in ['buscar','escanear','ajustes'] %}
 <div class="formgrid"><form class="box pad" method="post" action="{{'/guardar' if page=='ajustes' else '/ejecutar/'+page}}">{{csrf()}}
 <h2>{{'Criterios de búsqueda' if page=='buscar' else 'Preferencias del panel' if page=='ajustes' else 'Preparar escaneo'}}</h2>
+{% if page!='ajustes' %}
+{% if page=='escanear' %}
+<fieldset class="mb-2"><legend class="fs-6">Cuentas de Facebook</legend>
+<div class="d-flex gap-3 flex-wrap">
+{% for number in accounts %}<label class="d-flex align-items-center gap-2">
+<input type="checkbox" name="account" class="form-check-input mt-0" value="{{number}}" {{'checked' if number==active_account}}>Cuenta {{number}}</label>{% endfor %}
+</div><small id="allocation" aria-live="polite"></small></fieldset>
+{% else %}
+<label>Cuenta de Facebook<select name="account" class="form-select">
+{% for number in accounts %}<option value="{{number}}" {{'selected' if number==active_account}}>Cuenta {{number}}{{' · original' if number==1}}</option>{% endfor %}
+</select></label>
+{% endif %}
+<small>Se comparten los datos y el historial. Para iniciar sesión o agregar otro perfil, ve a Buscar grupos.</small>
+{% endif %}
 {% if page=='buscar' %}<label>Palabra clave<input required class="form-control" name="keyword" placeholder="Ej. Motos"></label><label>Ciudad o estado<input required class="form-control" name="location" placeholder="Ej. Cancún"></label>{% endif %}
 {% if page!='escanear' %}{{num('limit','Máximo de grupos por búsqueda')}}{% endif %}
 {% if page=='escanear' %}
-<label>Grupos que se van a escanear<select class="form-select" name="scope" id="scope">
+<label>Grupos que se van a escanear<select class="form-select" name="scope" id="scope" data-due="{{due|length}}">
 <option value="all">Todos los pendientes ({{due|length}})</option>
 <option value="limit" {{'selected' if not request.args.get('id')}}>Cantidad de pendientes ({{due|length}} disponibles)</option>
 <option value="single" {{'selected' if request.args.get('id')}}>Un grupo específico</option>
@@ -101,11 +115,17 @@
 <div class="form-check form-switch mb-2"><input class="form-check-input" type="checkbox" role="switch" name="{{key}}" id="{{key}}" value="1" {{'checked' if opts[key]}}>
 <label for="{{key}}" class="form-check-label mb-0">{{label}}</label></div>
 {% endfor %}
-{{num('images','Máximo de imágenes por grupo',0)}}
-<small>El límite se comparte entre todas las frases. Usa 0 para omitir imágenes. El OCR tarda más y puede confundir caracteres. Revisa sus enlaces en la publicación de origen.</small>
+{% if page!='ajustes' %}
+<label><input type="checkbox" name="force_images" value="1"> Forzar nuevo análisis en este escaneo</label>
+{% endif %}
+{{num('images','Máximo de imágenes a analizar por grupo',0)}}
+<small>Las lecturas recuperadas íntegramente del historial no consumen cupo. El límite se comparte entre todas las frases. Usa 0 para omitir imágenes. El OCR tarda más y puede confundir caracteres. Revisa sus enlaces en la publicación de origen.</small>
 </fieldset>{% endif %}
 {{btn('Guardar cambios','save') if page=='ajustes' else btn('Buscar grupos','search') if page=='buscar' else btn('Iniciar escaneo')}}</form>
-<div>{% if page=='buscar' %}<section class="box pad"><h2>Sesión de Facebook</h2><p>Se abrirá Chromium con el perfil local. Inicia sesión manualmente si es necesario y cierra esa pestaña al terminar.</p><form method="post" action="/ejecutar/sesion">{{csrf()}}{{btn('Revisar sesión','external-link')}}</form></section>
+<div>{% if page=='buscar' %}<section class="box pad"><h2>Sesión de Facebook</h2><p>La cuenta 1 conserva tu sesión original. Para agregar otra, elige un número nuevo. Inicia sesión en Chromium y cierra la pestaña al terminar.</p>
+<form method="post" action="/ejecutar/sesion">{{csrf()}}
+<label>Número de cuenta<input class="form-control" type="number" name="account" required min="1" max="9999" value="{{active_account}}"></label>
+{{btn('Revisar sesión','external-link')}}</form></section>
 {% else %}<section class="box pad"><h2>Frases predeterminadas</h2><p>{{terms|join(' · ')}}</p><h2>Adicionales del modo profundo</h2><p>{{extra|join(' · ')}}</p><p>El modo personalizado usa únicamente tus frases. Los lotes y el recorrido del muro actualizan la revisión diaria. En un grupo específico puedes repetir la búsqueda por frases sin cambiar esa fecha.</p></section>{% endif %}</div></div>
 {% elif page=='verificar' %}
 <div class="formgrid"><form method="post" class="box pad" action="/ejecutar/verificar">{{csrf()}}<h2>Verificar enlaces</h2><label>Invitaciones<select class="form-select" name="mode"><option value="new">Solo pendientes</option><option value="all">Todas</option><option value="previous">Repetir verificaciones anteriores</option></select></label><p>La vista previa permite identificar el nombre. No garantiza que sea posible ingresar.</p>{{btn('Iniciar verificación','shield-check')}}</form>

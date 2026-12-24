@@ -19,5 +19,8 @@ __pycache__/
 .idea/
 
 # Archivos temporales
+/tmp/
+/output/
+/CONTEXTO.md
 *.log
 .DS_Store

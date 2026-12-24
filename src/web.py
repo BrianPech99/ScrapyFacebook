@@ -1,12 +1,13 @@
 """Panel de ScrapyFacebook. Ejecutar con python -m src.web."""
 import json
+import os
 import secrets
 import sqlite3
 import threading
 from collections import Counter
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, flash, redirect, render_template, request, send_file
+from flask import Flask, abort, flash, redirect, render_template, request, send_file, session
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from src import group_scanner as scanner
@@ -14,7 +15,7 @@ from src import manager, whatsapp_verifier
 from src.categories import reclassify, classify_name, RULES
 from src.database import (connect_database, initialize_database, groups_due_today,
                           DATA_DIR, INPUT_PATH)
-from src.facebook_browser import PROFILE_DIR, FACEBOOK_URL
+from src.facebook_browser import profile_dir, account_number, accounts, FACEBOOK_URL
 from src.facebook_search import search_public_groups
 from src.group_extractor import export_groups
 from src.importer import import_publications_csv
@@ -104,12 +105,13 @@ def numbers(form):
 
 def run_task(action, form, progress):
     opts = numbers(form)
+    account = account_number(form.get("account", 1))
     if action == "buscar":
         return search_public_groups(form["keyword"].strip(), form["location"].strip(),
-                                    opts["limit"], interactive=False)
+                                    opts["limit"], interactive=False, account=account)
     if action == "sesion":
         with sync_playwright() as p:
-            ctx = p.chromium.launch_persistent_context(str(PROFILE_DIR), headless=False,
+            ctx = p.chromium.launch_persistent_context(str(profile_dir(account)), headless=False,
                     no_viewport=True, args=["--start-maximized"])
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -165,6 +167,13 @@ def run_task(action, form, progress):
     if not terms:
         raise ValueError("Escribe al menos una frase.")
     args = [item for key in ("posts","scrolls","idle","groups","images") for item in ("--"+key,str(opts[key]))]
+    profiles = list(dict.fromkeys(account_number(n) for n in form.get("accounts", [account])))
+    if len(profiles) > 1:
+        args.extend(["--accounts", *map(str, profiles)])
+    else:
+        args.extend(["--account", str(profiles[0])])
+    if form.get("force_images") == "1":
+        args.append("--force-images")
     if opts["ocr"]:
         args.append("--ocr")
     if not opts["qr"]:
@@ -173,13 +182,13 @@ def run_task(action, form, progress):
         args.append("--first-invite" if mode == "first" else "--all-invites")
     before = scanner.invite_sources()
     direct_before = manager.direct_sources().keys()
-    def update(done, total, group, term, position, term_count, errors, images=0, image_errors=0):
+    def update(done, total, group, term, position, term_count, errors, images=0, image_errors=0, **metrics):
         new = len(scanner.invite_sources().keys() - before.keys())
         progress(f"{done}/{total} grupos procesados · {new} invitaciones nuevas", {
             "done":done, "total":total, "group":group, "term":term,
             "position":position, "terms":term_count, "errors":errors, "new":new,
             "direct":len(manager.direct_sources().keys() - direct_before),
-            "images":images, "image_errors":image_errors
+            "images":images, "image_errors":image_errors, **metrics
         })
 
     failures = scanner.main(args, selected_id=selected, selected_ids=ids, custom_terms=terms,
@@ -214,6 +223,14 @@ def worker(job, action, form):
 def execute(action):
     if action not in actions:
         abort(404)
+    facebook = action in ("buscar", "escanear", "sesion")
+    if facebook:
+        try:
+            values = request.form.getlist("account") or ["1"]
+            profiles = list(dict.fromkeys(map(account_number, values)))
+            account = profiles[0]
+        except ValueError:
+            abort(400)
     if not lock.acquire(False):
         flash("Hay una tarea en curso. Espera a que termine.")
         return redirect("/historial")
@@ -221,7 +238,12 @@ def execute(action):
         form = request.form.to_dict()
         if action == "escanear":
             form["group_ids"] = request.form.getlist("group_ids")
+            form["accounts"] = profiles
         label = actions[action]
+        if facebook:
+            form["account"] = session["account"] = account
+            label += (" · Cuentas " + ", ".join(map(str, profiles))
+                      if action == "escanear" and len(profiles)>1 else f" · Cuenta {account}")
         if action == "buscar":
             if not all(form.get(k,"").strip() for k in ("keyword","location")):
                 raise ValueError("Escribe el tema y la ubicación.")
@@ -384,6 +406,7 @@ def index(section="inicio"):
     states = Counter(r["verification_status"] for r in invites)
     due = {g["id"] for g in groups_due_today()}
     return render_template("panel.html", page=section, nav=nav, token=token, opts=settings(),
+        accounts=accounts(), active_account=session.get("account", 1),
         groups=groups, invites=invites, cats=cats, states=states, posts=posts, jobs=jobs, due=due,
         sources=sources, safe=safe_url, terms=scanner.SEARCH_TERMS, extra=scanner.DEEP_TERMS,
         busy=lock.locked(), active=whatsapp_verifier.ACTIVE, categories=categories, errors=errors,
@@ -393,4 +416,4 @@ def index(section="inicio"):
 
 if __name__ == "__main__":
     setup()
-    app.run(host="127.0.0.1", port=5050, debug=False, use_reloader=False)
+    app.run(host=os.environ.get("PANEL_HOST", "127.0.0.1"), port=5050, debug=False, use_reloader=False)

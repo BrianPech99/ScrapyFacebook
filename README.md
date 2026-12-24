@@ -4,6 +4,51 @@ ScrapyFacebook permite buscar grupos públicos de Facebook por tema y ubicación
 
 El escáner lee texto, códigos QR y, opcionalmente, texto en imágenes mediante OCR. Conserva las publicaciones de origen para revisar las detecciones y evita duplicar enlaces en los listados únicos. El verificador consulta la vista previa de las invitaciones de grupo. Los números de contacto quedan sin verificar.
 
+## Inicio rápido
+
+Elige un entorno y ejecuta los comandos desde la raíz del repositorio. Windows y Docker mantienen bases de datos y sesiones independientes. Si inicializas Docker con una copia de SQLite, los cambios posteriores de cada entorno quedan separados.
+
+| Entorno | Panel | Dónde iniciar sesión en Facebook |
+| --- | --- | --- |
+| [Docker Desktop](#docker-desktop-en-windows) | [localhost:5051](http://127.0.0.1:5051) | [Escritorio noVNC](http://127.0.0.1:7900/vnc.html) |
+| [Windows con Python 3.11](#instalación-en-windows) | [localhost:5050](http://127.0.0.1:5050) | Ventana de Chromium en Windows |
+
+Para comenzar, abre **Buscar grupos**, revisa la sesión de cada perfil y guarda los grupos que te interesen. En **Escáner** puedes [repartir el lote entre cuentas](#escaneo-simultáneo-de-grupos). El [historial SHA-256](#historial-de-imágenes-sha-256) permite reutilizar lecturas de QR y OCR entre cuentas del mismo entorno.
+
+## Docker Desktop en Windows
+
+Inicia Docker Desktop con el motor Linux y abre una terminal nueva de PowerShell. La primera construcción descarga Python, Chromium, el escritorio virtual y las bibliotecas de reconocimiento.
+
+```powershell
+docker compose up -d --build
+docker compose ps
+docker compose exec panel cat /tmp/desktop-key
+```
+
+1. Espera a que el servicio `panel` indique `healthy`. Si tarda en iniciar, revisa `docker compose logs --tail 40 panel`.
+2. Abre [noVNC](http://127.0.0.1:7900/vnc.html), pulsa **Conectar** e introduce la clave del último comando. La clave cambia con cada arranque. Mantén ambos puertos limitados a este equipo.
+3. En [Buscar grupos](http://127.0.0.1:5051/buscar), elige el número de cuenta y pulsa **Revisar sesión**. Inicia sesión en Chromium dentro de noVNC y cierra esa pestaña de Chromium al terminar. Repite el proceso con los demás perfiles. Usa Alt+Tab dentro del escritorio para cambiar de ventana.
+
+### Operación y almacenamiento
+
+| Tarea | Comando |
+| --- | --- |
+| Detener y reanudar | `docker compose stop` y después `docker compose start` |
+| Aplicar cambios de código | `docker compose up -d --build` |
+| Abrir el menú de consola | `docker compose exec panel python -m src.main` |
+| Copiar los CSV ya generados | `docker compose cp panel:/app/data/exports ./data/exports_docker` |
+
+El volumen `registros` contiene SQLite y las exportaciones en `/app/data`. El volumen `perfiles` guarda las sesiones de Chromium en `/profiles`. Una instalación nueva empieza sin registros. **Evita `docker compose down -v` si quieres conservar los datos y las sesiones.** La configuración usa la zona horaria `America/Cancun` para las revisiones diarias.
+
+Para respaldar la base de Docker, espera a que finalicen las tareas. Estos comandos detienen el servicio, guardan una copia con fecha y hora en Windows y lo vuelven a iniciar.
+
+```powershell
+New-Item -ItemType Directory -Force data/backups
+docker compose stop
+docker compose cp panel:/app/data/scrapyfacebook.db "./data/backups/docker_$(Get-Date -Format yyyyMMdd_HHmmss).db"
+docker compose start
+```
+
 ## Instalación en Windows
 
 Ejecuta estos comandos en PowerShell desde la raíz del proyecto. El proyecto se ha probado con Python 3.11. Si ya tienes el entorno `.venv`, omite la primera línea.
@@ -53,9 +98,21 @@ Mientras se ejecuta el escaneo, el panel muestra el grupo, la frase, las invitac
 
 ### Prueba con imágenes de cinco grupos
 
-En **Escáner**, selecciona manualmente cinco grupos públicos guardados, elige **Recorrer el muro**, activa QR y OCR y fija el límite en 10 imágenes por grupo. El máximo es de 50 imágenes. El recorrido puede terminar antes si se agotan las publicaciones o se alcanza otro límite.
+En **Escáner**, selecciona manualmente cinco grupos públicos guardados, elige **Recorrer el muro**, activa QR y OCR y fija el límite en 10 imágenes por grupo. Se analizarán como máximo 50 imágenes nuevas o pendientes. Las lecturas recuperadas íntegramente del historial no consumen ese límite, así que el total de imágenes encontradas puede ser mayor. El recorrido puede terminar antes si se agotan las publicaciones o se alcanza otro límite.
 
-La detección de imágenes repetidas se aplica durante el recorrido de cada grupo. Una ejecución posterior puede volver a leer la misma imagen. Para evaluar los resultados, distingue los enlaces nuevos de los que ya estaban guardados y revisa los números reconocidos en sus publicaciones originales.
+### Historial de imágenes SHA-256
+
+SQLite conserva el SHA-256 de los bytes de cada captura, las publicaciones de origen y los enlaces del último análisis correcto por método. El historial empieza con el primer escaneo tras la actualización. Una imagen redimensionada o recomprimida puede generar otro hash.
+
+Al repetir una búsqueda o cambiar de grupo, el escáner reutiliza las lecturas correctas, incluso las vacías. Si activas OCR después de usar QR, solo se ejecuta OCR. Un fallo deja pendiente ese método para el siguiente recorrido y conserva el resultado anterior si existe. Para repetir los métodos activos usa **Forzar nuevo análisis** en el panel o el menú, o añade `--force-images` en consola. La opción dura un escaneo.
+
+El cupo se consume al intentar analizar una imagen, aunque se ejecuten dos métodos o falle la lectura. Incluso al agotarlo, se siguen consultando las capturas visibles para recuperar resultados conocidos. El valor 0 omite también el historial.
+
+Los contadores se acumulan por grupo y cuentan cada hash una vez dentro del grupo. Una misma imagen en dos publicaciones conserva ambas fuentes. Volver a ver la misma tarjeta durante el desplazamiento no aumenta las apariciones.
+
+- **Encontradas** incluye todas las capturas distintas. **Analizadas** incluye intentos nuevos, parciales y forzados. **Nuevas** cuenta las analizadas sin una lectura correcta previa.
+- **Ya procesadas** tenía todos los métodos solicitados completos al llegar. **Reutilizadas** recuperó al menos un resultado guardado, incluso vacío. Estos contadores pueden coincidir. **Pendientes por límite** indica cuántas requerían análisis y quedaron sin cupo.
+- **Contactos OCR** y **enlaces QR** cuentan cada URL una vez por imagen y método, incluidas las recuperadas. Los contactos e invitaciones nuevos se calculan por separado. Los errores incluyen fallos de captura, apertura y reconocimiento. El tiempo en segundos corresponde al lote.
 
 ## Menú principal
 
@@ -72,6 +129,9 @@ Desde la raíz del proyecto, con el entorno virtual activo, ejecuta `python -m s
 9. Sal del programa.
 10. Verifica invitaciones de WhatsApp, consulta estadísticas y busca por nombre.
 11. Consulta categorías de WhatsApp y actualiza la clasificación.
+12. Selecciona una cuenta o varias separadas por comas.
+
+La opción **0** abre las herramientas de sesión, importación y escaneo.
 
 ### Categorías de WhatsApp
 
@@ -118,20 +178,33 @@ python -m src.manager
 
 El menú permite listar registros, buscar por plataforma, grupo, texto o URL, y consultar estadísticas. La opción 3 exporta todos los enlaces a `data/exports/whatsapp_links.csv`.
 
-## Buscar grupos en Facebook
+## Escaneo simultáneo de grupos
 
-Para revisar la sesión, crea un archivo `.env` en la raíz del proyecto. El módulo de sesión exige que ambas variables tengan contenido, pero el inicio de sesión es manual. Puedes usar estos valores de ejemplo sin guardar tu contraseña real.
-
-```dotenv
-FACEBOOK_EMAIL=manual
-FACEBOOK_PASSWORD=manual
-```
+Inicia sesión por separado en cada perfil. En **Escáner**, marca las cuentas que participarán y selecciona los grupos. El panel muestra cuántos corresponden a cada cuenta y su progreso. En la consola usa la opción **12** y escribe `1,2,3`. La primera cuenta se usa para buscar grupos y revisar la sesión.
 
 ```powershell
-python -m src.facebook_browser
+python -m src.group_scanner --accounts 1 2 3 --groups 8 --all-invites
 ```
 
-Inicia sesión en Chromium si es necesario y presiona Enter en la consola para cerrar el navegador. El perfil se conserva en `data/facebook_profile/`.
+El límite de grupos es global. Los ocho grupos se reparten en orden (1, 4, 7), (2, 5, 8) y (3, 6). Cada grupo se asigna una vez dentro del lote, con todas sus frases. Solo se abren perfiles con trabajo. Los límites de imágenes siguen siendo por grupo. El OCR compartido procesa una imagen a la vez mientras los navegadores trabajan en paralelo. Los CSV se exportan al finalizar el lote.
+
+Si se cierra un navegador, sus grupos sin revisar cuentan como incompletos y no se transfieren automáticamente. Evita iniciar otro lote independiente desde la consola con los mismos grupos. El reparto se coordina dentro de una ejecución.
+
+## Buscar grupos en Facebook
+
+### Varias cuentas de Facebook
+
+En **Buscar grupos → Sesión de Facebook**, escribe 2 y pulsa **Revisar sesión**. Inicia sesión directamente en Chromium y cierra la pestaña. Para agregar otra cuenta usa un número distinto, por ejemplo 3. Cada número identifica un perfil local, sin comprobar qué usuario inició sesión. Comprueba la identidad en Chromium antes de utilizarlo.
+
+Elige el perfil en **Buscar grupos** o **Escáner** antes de iniciar cada tarea. El panel recuerda la primera cuenta seleccionada en ese navegador y registra el número en el historial. En consola usa la opción 12 para cambiar de cuenta y luego 0 → 1 para revisar la sesión. El menú empieza con la cuenta 1.
+
+```powershell
+python -m src.facebook_browser --account 2
+python -m src.facebook_search --account 2
+python -m src.group_scanner --account 2 --groups 1
+```
+
+Sin `--account` se conserva el perfil original `data/facebook_profile/`. Los demás usan `data/facebook_profile_2/`, `data/facebook_profile_3/`, etc. Protege esas carpetas privadas. No necesitas guardar credenciales en `.env`. Evita abrir el mismo perfil desde dos procesos. Los grupos, pendientes diarios, contactos y resultados SHA-256 se comparten en SQLite.
 
 ```powershell
 python -m src.facebook_search
@@ -159,7 +232,7 @@ La opción 6 de `python -m src.manager` lista grupos pendientes, con errores o r
 python -m src.group_scanner --groups 3 --posts 50 --scrolls 15 --idle 3
 ```
 
-Estos son los valores predeterminados. Para revisar un solo grupo pendiente usa `--name "Motos Cancun" --groups 1`. El escáner comprueba «Grupo público» en la interfaz en español y lee mensajes principales con URL verificable. Intenta expandir «Ver más» y comprueba tanto el texto como los enlaces del mensaje. No abre invitaciones ni analiza imágenes o comentarios.
+Estos son los valores predeterminados. Para revisar un solo grupo pendiente usa `--name "Motos Cancun" --groups 1`. El escáner comprueba «Grupo público» en la interfaz en español y lee mensajes principales con URL verificable. Intenta expandir «Ver más» y comprueba tanto el texto como los enlaces del mensaje. No abre invitaciones ni analiza comentarios.
 
 Se detiene por límite de publicaciones, desplazamientos o lecturas consecutivas sin novedades. Una revisión completada corresponde solo a esa muestra. Si no identifica ninguna publicación o no confirma la privacidad, deja el grupo para reintento. Usa la opción 3 de `python -m src.manager` para exportar los enlaces guardados y su procedencia.
 
@@ -203,6 +276,18 @@ El escáner actualiza los tres CSV consolidados en `data/exports/` al terminar. 
 
 ## Pruebas
 
+### Pruebas automatizadas sin Facebook
+
+En Windows, con el entorno virtual activo, ejecuta `python -m unittest discover -s tests -v`. En Docker, tras construir la imagen, usa un contenedor temporal con almacenamiento aislado.
+
+```powershell
+docker compose run --rm --no-deps -v /app/data -v /profiles panel python -m unittest discover -s tests -v
+```
+
+Las pruebas cubren extracción de enlaces, migración de SQLite, persistencia de resultados por método, perfiles independientes, reparto de grupos, errores parciales y progreso del panel.
+
+### Prueba manual en Facebook
+
 Para probar un único grupo público registrado, incluso si ya se revisó hoy, ejecuta:
 
 ```powershell
@@ -210,9 +295,3 @@ python -m src.group_scanner --name "Motos Cancun" --first-invite --scrolls 5 --p
 ```
 
 Chromium se abre maximizado. El modo `--first-invite` busca dentro del grupo en el orden indicado arriba. Recorre los resultados de cada término antes de probar el siguiente. El límite de publicaciones se comparte entre las búsquedas. Guarda solo la primera publicación con invitaciones y conserva el estado de revisión diaria. Detectar una URL no confirma la vigencia de la invitación.
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-Las pruebas cubren la detección de enlaces, el procesamiento de publicaciones y el almacenamiento en bases temporales. La navegación en Facebook requiere verificación manual.

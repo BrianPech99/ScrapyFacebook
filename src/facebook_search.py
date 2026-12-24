@@ -1,27 +1,14 @@
 
-from pathlib import Path
+from src.facebook_browser import FACEBOOK_URL, profile_dir, add_account_argument
 import argparse
 
 from src.database import save_groups, SCREENSHOTS
 from src.group_extractor import extract_groups, export_groups
 
-from dotenv import load_dotenv
 from playwright.sync_api import (
     sync_playwright, expect, Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError
 )
-
-# ==========================================
-# CONFIGURACIÓN
-# ==========================================
-
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-PROFILE_DIR = PROJECT_DIR / "data" / "facebook_profile"
-
-load_dotenv(PROJECT_DIR / ".env")
-
-FACEBOOK_URL = "https://www.facebook.com/"
-
 
 # ==========================================
 # LOCALIZAR EL BUSCADOR
@@ -184,14 +171,14 @@ def select_public_filter(page, timeout=10000):
 # REALIZAR BÚSQUEDA
 # ==========================================
 
-def search_public_groups(keyword, location, limit=10, interactive=True):
+def search_public_groups(keyword, location, limit=10, interactive=True, account=1):
 
     search_query = f"{keyword} {location}"
 
     with sync_playwright() as playwright:
 
         context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(PROFILE_DIR),
+            user_data_dir=str(profile_dir(account)),
             headless=False,
             no_viewport=True,
             args=["--start-maximized"]
@@ -338,6 +325,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--limit", type=int, default=10, help="Máximo de grupos públicos")
+    add_account_argument(parser)
     args = parser.parse_args()
     if args.limit < 1:
         parser.error("--limit debe ser positivo")
@@ -351,4 +339,4 @@ if __name__ == "__main__":
 
     else:
 
-        search_public_groups(keyword, location, args.limit)
+        search_public_groups(keyword, location, args.limit, account=args.account)

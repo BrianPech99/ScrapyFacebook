@@ -89,6 +89,32 @@ def initialize_database(db_path=DATABASE_PATH):
                 REFERENCES facebook_groups(id)
             """)
         connection.execute("CREATE INDEX IF NOT EXISTS idx_group ON publications(group_id)")
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS processed_images (
+                image_hash BLOB PRIMARY KEY NOT NULL CHECK(length(image_hash)=32),
+                first_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                last_seen TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                times_seen INTEGER NOT NULL DEFAULT 1
+            )
+        """)
+        # Una fila por método completado, incluso si la lista está vacía.
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS image_results (
+                image_hash BLOB NOT NULL REFERENCES processed_images(image_hash),
+                method TEXT NOT NULL CHECK(method IN ('QR','OCR')),
+                links_json TEXT NOT NULL,
+                retry INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(image_hash, method)
+            )
+        """)
+        # Algunas búsquedas omiten las publicaciones sin enlaces en publications.
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS image_posts (
+                image_hash BLOB NOT NULL REFERENCES processed_images(image_hash),
+                post_url TEXT NOT NULL,
+                PRIMARY KEY(image_hash, post_url)
+            )
+        """)
         # Tabla de enlaces detectados
         connection.execute("""
             CREATE TABLE IF NOT EXISTS whatsapp_links (

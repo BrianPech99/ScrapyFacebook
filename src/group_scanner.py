@@ -1,5 +1,9 @@
 """Revisión acotada de grupos públicos pendientes."""
 import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
+from time import monotonic
 import csv
 import re
 from urllib.parse import urlencode, urlsplit
@@ -7,7 +11,7 @@ from urllib.parse import urlencode, urlsplit
 from playwright.sync_api import Error, TimeoutError as SearchTimeout, sync_playwright
 
 from src.database import DATABASE_PATH, connect_database, groups_due_today, initialize_database, export_path
-from src.facebook_browser import PROFILE_DIR
+from src.facebook_browser import profile_dir, account_number
 from src.group_extractor import export_groups
 from src.manager import export_links_csv
 from src.post_extractor import visible_posts, post_selector
@@ -120,7 +124,7 @@ def scan_group(page, group, max_posts=50, scrolls=15, idle_limit=3, db_path=DATA
                first_invite=False, all_invites=False, terms=SEARCH_TERMS, report=None,
                on_term=None, images=None):
     if images is None:
-        images = ImageReader()
+        images = ImageReader(db_path=db_path)
     content = page.locator('[role=feed]').locator(post_selector(images))
     match = re.fullmatch(r"https://www\.facebook\.com/groups/([\w.-]+)/", group["group_url"])
     if not match or match[1] in (".", ".."):
@@ -245,6 +249,103 @@ def read_results(page, group, slug, posts, max_posts, scrolls, idle_limit, db_pa
     return new
 
 
+def distribute(groups, accounts):
+    unique = list({group["id"]: group for group in groups}.values())
+    profiles = list(dict.fromkeys(accounts))[:len(unique)]
+    return {account: unique[i::len(profiles)] for i, account in enumerate(profiles)}
+
+
+class ScanStatus:
+    """Publica una sola instantánea coherente de todas las cuentas."""
+    def __init__(self, assignments, callback, progress):
+        self.lock = Lock()
+        self.callback = callback
+        self.progress = progress
+        self.started = monotonic()
+        self.counts = Counter()
+        self.errors = self.done = 0
+        self.total = sum(map(len, assignments.values()))
+        self.workers = {n: dict(total=len(groups), done=0, errors=0, group="", term="")
+                        for n, groups in assignments.items()}
+        self.publish()
+
+    def publish(self, group="", term="", position=0, terms=0):
+        if self.callback:
+            self.callback(self.done, self.total, group, term, position, terms, self.errors,
+                          workers={n: w.copy() for n, w in self.workers.items()},
+                          elapsed=round(monotonic()-self.started, 1), **self.counts)
+
+    def update(self, account, group, term, position=0, terms=0):
+        with self.lock:
+            self.workers[account].update(group=group, term=term)
+            if not self.callback:
+                self.progress(f"Cuenta {account} · {group} · {term}")
+            self.publish(group, term, position, terms)
+
+    def finish(self, account, stats, error="", amount=1):
+        with self.lock:
+            worker = self.workers[account]
+            worker.update(group="", term="")
+            worker["done"] += amount
+            self.done += amount
+            if error:
+                worker["errors"] += amount
+                worker["last_error"] = error
+                self.errors += amount
+                print(f"Cuenta {account} · {error}")
+            self.counts.update(stats)
+            print(f"Cuenta {account} · {worker['done']}/{worker['total']} · Total {self.done}/{self.total}")
+            if stats:
+                print(("Acumulado · Imágenes encontradas: {found} | Analizadas: {images} "
+                       "(nuevas: {new_images}) | Ya procesadas: {known} | Reutilizadas: {reused} "
+                       "| Pendientes por límite: {skipped} | Contactos OCR: {ocr_contacts} "
+                       "| Enlaces QR: {qr_links} | Errores: {image_errors}").format(**self.counts),
+                      f"| {monotonic()-self.started:.1f} s")
+            self.publish()
+
+
+def scan_account(account, groups, args, terms, batch, status):
+    # Playwright síncrono y sus objetos deben crearse y usarse en el mismo hilo.
+    completed = 0
+    try:
+        with sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                str(profile_dir(account)), headless=False, no_viewport=True, args=["--start-maximized"])
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                for group in groups:
+                    if page.is_closed():
+                        raise ValueError("Ventana cerrada antes de terminar el lote")
+                    images = ImageReader(args.images, not args.no_qr, args.ocr, DATABASE_PATH, args.force_images)
+                    def notify(term, position, total):
+                        status.update(account, group["group_name"], term, position, total)
+
+                    notify("Abriendo grupo" if args.first_invite or args.all_invites else "Recorriendo el muro", 0, 0)
+                    error = ""
+                    try:
+                        scan_group(page, group, args.posts, args.scrolls, args.idle,
+                                   first_invite=args.first_invite, all_invites=args.all_invites,
+                                   terms=terms, on_term=notify, images=images)
+                        if batch:
+                            with connect_database() as db:
+                                db.execute("UPDATE facebook_groups SET status='completed', "
+                                           "last_scanned_at=CURRENT_TIMESTAMP WHERE id=?", (group["id"],))
+                    except (Error, ValueError) as exc:
+                        error = f"{group['group_name']} · {str(exc)[:180] or type(exc).__name__}".splitlines()[0]
+                        if not args.first_invite and (batch or not args.all_invites):
+                            with connect_database() as db:
+                                db.execute("UPDATE facebook_groups SET status='error' WHERE id=?", (group["id"],))
+                    completed += 1
+                    status.finish(account, images.stats(), error)
+            finally:
+                context.close()
+    except (Error, ValueError, OSError) as exc:
+        if completed == len(groups):
+            raise
+        reason = (str(exc) or type(exc).__name__).splitlines()[0][:180]
+        status.finish(account, {}, reason, len(groups)-completed)
+
+
 def main(argv=None, *, selected_id=None, selected_ids=None, custom_terms=None,
          progress=print, on_scan=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -253,6 +354,7 @@ def main(argv=None, *, selected_id=None, selected_ids=None, custom_terms=None,
     parser.add_argument("--posts", type=int, default=50)
     parser.add_argument("--images", type=int, default=DEFAULT_LIMIT, help="Máximo de imágenes por grupo")
     parser.add_argument("--no-qr", action="store_true", help="Desactivar ZXing")
+    parser.add_argument("--force-images", action="store_true", help="Repetir los métodos activos")
     parser.add_argument("--ocr", action="store_true", help="Activar RapidOCR")
     parser.add_argument("--scrolls", type=int, default=15)
     parser.add_argument("--idle", type=int, default=3)
@@ -263,6 +365,9 @@ def main(argv=None, *, selected_id=None, selected_ids=None, custom_terms=None,
     mode.add_argument("--first-invite", action="store_true", help="Probar un solo grupo hasta la primera invitación")
     mode.add_argument("--all-invites", action="store_true", help="Buscar invitaciones en los grupos pendientes o en --name")
     mode.add_argument("--export-unique", action="store_true", help="Regenerar CSV sin abrir Facebook")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--account", type=account_number, default=1)
+    profiles.add_argument("--accounts", type=account_number, nargs="+", help="Perfiles para repartir el lote")
     args = parser.parse_args(argv)
     if args.deep and not (args.first_invite or args.all_invites):
         parser.error("--deep requiere --first-invite o --all-invites")
@@ -319,56 +424,25 @@ def main(argv=None, *, selected_id=None, selected_ids=None, custom_terms=None,
     if not groups:
         print("Sin grupos pendientes que coincidan.")
         return
-    failures = 0
-    processed_images = image_errors = 0
-    selected = groups[:args.groups]
-    if on_scan:
-        on_scan(0, len(selected), "", "", 0, 0, 0)
-    with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(str(PROFILE_DIR), headless=False,
-                                                       no_viewport=True, args=["--start-maximized"])
-        try:
-            page = context.pages[0] if context.pages else context.new_page()
-            for index, group in enumerate(selected, 1):
-                images = ImageReader(args.images, not args.no_qr, args.ocr)
-                def notify(term, position, total):
-                    if on_scan:
-                        on_scan(index-1, len(selected), group["group_name"], term, position, total,
-                                failures, processed_images + len(images.cache), image_errors + images.errors)
-
-                if on_scan:
-                    notify("Abriendo grupo" if args.first_invite or args.all_invites else "Recorriendo el muro", 0, 0)
-                else:
-                    progress(f"{index}/{len(selected)} · {group['group_name']}")
-                try:
-                    scan_group(page, group, args.posts, args.scrolls, args.idle,
-                               first_invite=args.first_invite, all_invites=args.all_invites,
-                               terms=terms, on_term=notify if on_scan else None, images=images)
-                    if batch:
-                        with connect_database() as db:
-                            db.execute("UPDATE facebook_groups SET status='completed', last_scanned_at=CURRENT_TIMESTAMP WHERE id=?", (group["id"],))
-                except (Error, ValueError) as exc:
-                    failures += 1
-                    print("Revisión incompleta:", str(exc).splitlines()[0])
-                    if args.first_invite or (args.all_invites and not batch):
-                        break
-                    with connect_database() as db:
-                        db.execute("UPDATE facebook_groups SET status='error' WHERE id=?", (group["id"],))
-                    if page.is_closed():
-                        break
-                finally:
-                    print(f"Imágenes analizadas: {len(images.cache)} | Errores de lectura: {images.errors}")
-                    processed_images += len(images.cache)
-                    image_errors += images.errors
-                    if on_scan:
-                        on_scan(index, len(selected), "", "", 0, 0, failures, processed_images, image_errors)
-        finally:
-            context.close()
-            export_groups()
-            export_links_csv()
-            after = export_unique()
-            if args.all_invites:
-                print("Invitaciones agregadas al consolidado:", len(after.keys() - before.keys()))
+    assignments = distribute(groups[:args.groups], args.accounts or [args.account])
+    status = ScanStatus(assignments, on_scan, progress)
+    try:
+        if len(assignments) == 1:
+            account, subset = next(iter(assignments.items()))
+            scan_account(account, subset, args, terms, batch, status)
+        else:
+            with ThreadPoolExecutor(max_workers=len(assignments)) as pool:
+                jobs = [pool.submit(scan_account, account, subset, args, terms, batch, status)
+                        for account, subset in assignments.items()]
+                for job in jobs:
+                    job.result()
+    finally:
+        export_groups()
+        export_links_csv()
+        after = export_unique()
+        if args.all_invites:
+            print("Invitaciones agregadas al consolidado:", len(after.keys() - before.keys()))
+    failures = status.errors
     if failures and argv is None:
         raise SystemExit(1)
     return failures

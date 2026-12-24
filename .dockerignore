@@ -1,0 +1,11 @@
+**
+!requirements.txt
+!src/
+!src/**
+!tests/
+!tests/*.py
+!docker/
+!docker/start.sh
+**/__pycache__/
+**/*.pyc
+**/.env*

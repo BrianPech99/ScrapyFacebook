@@ -50,7 +50,9 @@ class WebTests(unittest.TestCase):
         self.assertIn("--no-qr", args)
         self.assertIn("--ocr", args)
         self.assertEqual(args[args.index("--images")+1],"4")
-        web.run_task("escanear", dict(mode="standard",group="1",image_options="1",qr="1"),print)
+        web.run_task("escanear", dict(mode="standard",group="1",image_options="1",qr="1",force_images="1"),print)
+        self.assertNotIn("--force-images", args)
+        self.assertIn("--force-images", scan.call_args.args[0])
         self.assertNotIn("--ocr", scan.call_args.args[0])
         self.assertEqual(web.settings()["ocr"],1)
 
@@ -79,6 +81,36 @@ class WebTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT invite_url FROM whatsapp_links").fetchone()[0], "test")
             self.assertEqual(db.execute("SELECT post_url FROM publications").fetchone()[0], "test")
 
+    @patch("src.web.search_public_groups")
+    @patch("src.web.scanner.invite_sources", return_value={})
+    @patch("src.web.scanner.main", return_value=0)
+    def test_selected_account(self, scan, sources, search):
+        for page in ("buscar", "escanear"):
+            self.assertIn(b'Cuenta 2', self.client.get("/" + page).data)
+        web.run_task("buscar", dict(keyword="empleo", location="Cancún", account="2"), print)
+        self.assertEqual(search.call_args.kwargs["account"], 2)
+        web.run_task("escanear", dict(mode="standard", group="1", account="3"), print)
+        args = scan.call_args.args[0]
+        self.assertEqual(args[args.index("--account")+1], "3")
+        response = self.client.post("/ejecutar/sesion", data={"_token":web.token,"account":"../x"})
+        self.assertEqual(response.status_code, 400)
+
+    @patch("src.web.scanner.invite_sources", return_value={})
+    @patch("src.web.scanner.main", return_value=0)
+    def test_parallel_form(self, scan, sources):
+        def start(**kwargs):
+            kwargs["target"](*kwargs["args"])
+        with patch("src.web.threading.Thread") as thread:
+            thread.return_value.start.side_effect = lambda: start(**thread.call_args.kwargs)
+            response = self.client.post("/ejecutar/escanear", data=dict(
+                _token=web.token, account=["2","1","2"], group_ids=["7","4","7"],
+                mode="standard", scope="manual"))
+        self.assertEqual(response.status_code, 302)
+        args = scan.call_args.args[0]
+        i = args.index("--accounts")
+        self.assertEqual(args[i+1:i+3], ["2","1"])
+        self.assertEqual(scan.call_args.kwargs["selected_ids"], [7,4])
+
     @patch("src.web.sync_playwright")
     def test_session_tab_closed(self, playwright):
         ctx = playwright.return_value.__enter__.return_value.chromium.launch_persistent_context.return_value
@@ -89,7 +121,9 @@ class WebTests(unittest.TestCase):
         with connect_database(self.db) as db:
             job = db.execute("INSERT INTO web_jobs(state) VALUES ('En curso')").lastrowid
         web.lock.acquire()
-        web.worker(job, "sesion", {})
+        web.worker(job, "sesion", {"account":"2"})
+        launch = playwright.return_value.__enter__.return_value.chromium.launch_persistent_context
+        self.assertEqual(launch.call_args.args[0], str(web.profile_dir(2)))
         page.wait_for_event.assert_called_once_with("close", timeout=0)
         self.assertEqual(self.client.get("/estado").json["state"], "Finalizada")
         page.goto.side_effect = web.PlaywrightError("Error de navegación")
@@ -140,9 +174,10 @@ class WebTests(unittest.TestCase):
     @patch("src.web.scanner.main")
     def test_live_progress(self, scan, sources):
         def simulate(args, **kwargs):
-            kwargs["on_scan"](1,2,"Grupo dos","WhatsApp",2,7,0)
+            kwargs["on_scan"](1,2,"Grupo dos","WhatsApp",2,7,0, images=1, reused=3, elapsed=2.5)
             snapshot = self.client.get("/estado").json["scan"]
             self.assertEqual(snapshot["done"],1)
+            self.assertEqual((snapshot["images"], snapshot["reused"], snapshot["elapsed"]), (1,3,2.5))
             self.assertEqual(snapshot["term"],"WhatsApp")
             sources.return_value={"new":set()}
             kwargs["on_scan"](2,2,"","",0,0,0)

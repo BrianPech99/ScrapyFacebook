@@ -1,0 +1,22 @@
+services:
+  panel:
+    build: .
+    init: true
+    shm_size: 1gb
+    environment:
+      FACEBOOK_PROFILE_ROOT: /profiles
+      PANEL_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:5051:5050"
+      - "127.0.0.1:7900:7900"
+    volumes:
+      - registros:/app/data
+      - perfiles:/profiles
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5050/estado', timeout=3); u.urlopen('http://127.0.0.1:7900/vnc.html', timeout=3)"]
+      interval: 15s
+      timeout: 8s
+      start_period: 25s
+volumes:
+  registros:
+  perfiles:

@@ -6,7 +6,7 @@ from playwright.sync_api import Error as BrowserError
 
 from src import group_scanner, manager
 from src.database import INPUT_PATH, connect_database, groups_due_today, initialize_database
-from src.facebook_browser import check_facebook_session
+from src.facebook_browser import check_facebook_session, account_number
 from src.facebook_search import search_public_groups
 from src.group_extractor import export_groups
 from src.importer import import_publications_csv
@@ -34,10 +34,23 @@ def number(label, default, minimum=1):
         print(f"Escribe un entero mayor o igual a {minimum}.")
 
 
+active_account = 1
+scan_accounts = ()
+
+
+def select_account():
+    global active_account, scan_accounts
+    raw = ask("Cuentas para escanear, separadas por comas (ej. 1,2)", active_account)
+    scan_accounts = tuple(dict.fromkeys(account_number(n.strip()) for n in raw.split(",")))
+    active_account = scan_accounts[0]
+    print("La primera cuenta se usa para buscar grupos y revisar la sesión.")
+    print("Para iniciar sesión usa Herramientas > Revisar sesión.")
+
+
 def discover():
     keyword = ask("Palabra clave")
     location = ask("Ciudad o estado")
-    search_public_groups(keyword, location, number("Máximo de grupos", 10))
+    search_public_groups(keyword, location, number("Máximo de grupos", 10), account=active_account)
 
 
 def scan(mode):
@@ -59,6 +72,19 @@ def scan(mode):
     args += ["--posts", str(number("Máximo de publicaciones por búsqueda", 30)),
              "--scrolls", str(number("Máximo de desplazamientos", 5, 0)),
              "--idle", str(number("Lecturas sin novedades antes de detenerse", 3))]
+    limit = number("Imágenes a analizar por grupo (0 para omitir)", group_scanner.DEFAULT_LIMIT, 0)
+    args += ["--images", str(limit)]
+    if limit:
+        if ask("Leer QR (s/n)", "s").lower() == "n":
+            args.append("--no-qr")
+        if ask("Leer texto con OCR (s/n)", "n").lower() in ("s", "si", "sí"):
+            args.append("--ocr")
+        if ask("Forzar nuevo análisis de imágenes (s/n)", "n").lower() in ("s", "si", "sí"):
+            args.append("--force-images")
+    if len(scan_accounts) > 1 and mode not in ("custom", "first"):
+        args.extend(["--accounts", *map(str, scan_accounts)])
+    else:
+        args.extend(["--account", str(active_account)])
     if group_scanner.main(args):
         print("Quedaron revisiones incompletas. Consulta los mensajes anteriores.")
 
@@ -127,7 +153,7 @@ def statistics():
 def tools():
     choice = ask("1. Revisar sesión   2. Importar CSV   3. Recorrer muro   4. Primera invitación")
     if choice == "1":
-        check_facebook_session()
+        check_facebook_session(active_account)
     elif choice == "2":
         path = ask("Archivo CSV", INPUT_PATH)
         result = import_publications_csv(path.strip('"'))
@@ -141,6 +167,7 @@ def tools():
 
 
 ACTIONS = {
+    "12": ("Cambiar cuenta de Facebook", select_account),
     "1": ("Buscar grupos por palabra clave y ubicación", discover),
     "2": ("Procesar grupos pendientes (8 frases)", lambda: scan("standard")),
     "3": ("Búsqueda profunda en pendientes (13 frases)", lambda: scan("deep")),
@@ -156,9 +183,13 @@ ACTIONS = {
 
 
 def main():
+    global active_account, scan_accounts
+    active_account = 1
+    scan_accounts = ()
     initialize_database()
     while True:
         print("\n========== SCRAPY FACEBOOK ==========")
+        print("Facebook · Cuentas:", ", ".join(map(str, scan_accounts or (active_account,))))
         for key, (label, _) in ACTIONS.items():
             print(f"{key}. {label}")
         print("9. Salir\nUsa /volver en los campos del menú para cancelar.")

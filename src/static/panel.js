@@ -88,11 +88,18 @@ if ($('mode')) {
     mode.querySelector('[value=first]').disabled=!single;
     const n=boxes.filter(box=>box.checked).length;
     $('picked').textContent=n+' grupos seleccionados';
-    submit.disabled=!manual.hidden && n===0;
+    const profiles=[...form.querySelectorAll('[name=account]:checked')];
+    const due=Number(scope.dataset.due);
+    const count=single?1:scope.value==='manual'?n:scope.value==='all'?due:Math.min(due,Math.max(0,Number(limit.value)));
+    $('allocation').textContent=profiles.length ? profiles.map((box,i)=>
+      'Cuenta '+box.value+' · '+(Math.floor(count/profiles.length)+(i<count%profiles.length?1:0))+' grupos'
+    ).join(' / ') : 'Elige al menos una cuenta.';
+    submit.disabled=(!manual.hidden && n===0) || !profiles.length;
     form.elements.terms.disabled=mode.value==='feed';
     form.elements.terms.required=mode.value==='custom';
     form.elements.terms.placeholder=mode.value==='custom'?'Ej. grupo de vecinos, noticias':'Opcional · se añaden a las predeterminadas';
   }
+  limit.addEventListener('input',update);
   form.addEventListener('change',update);
   update();
 }
@@ -104,11 +111,22 @@ function showScan(scan) {
   $('scanBar').parentElement.setAttribute('aria-valuenow',pct);
   $('scanPercent').textContent=pct+'%';
   $('scanCount').textContent=scan.done+' de '+scan.total+' grupos procesados';
-  $('scanCurrent').textContent=scan.group?'Grupo actual: '+scan.group:'';
-  $('scanTerm').textContent=scan.terms?'Frase '+scan.position+'/'+scan.terms+': '+scan.term:scan.term;
+  const workers=Object.entries(scan.workers||{});
+  $('scanCurrent').textContent=workers.length ? workers.map(([id,w])=>
+    'Cuenta '+id+' · '+w.done+'/'+w.total+(w.group?' · '+w.group+' · '+w.term:'')+
+    (w.errors?' · '+w.errors+' con error · '+w.last_error:'')
+  ).join(' | ') : scan.group?'Grupo actual: '+scan.group:'';
+  $('scanTerm').textContent=workers.length?'':scan.terms?'Frase '+scan.position+'/'+scan.terms+': '+scan.term:scan.term;
   $('scanNew').textContent='Invitaciones nuevas: '+scan.new+' · Contactos nuevos: '+(scan.direct||0);
   $('scanErrors').textContent='Con error: '+scan.errors;
-  $('scanImages').textContent='Imágenes analizadas: '+(scan.images||0)+' · Errores de lectura: '+(scan.image_errors||0);
+  $('scanImages').textContent=[
+    'Imágenes encontradas: '+(scan.found??scan.images??0),
+    'Analizadas: '+(scan.images||0)+' (nuevas: '+(scan.new_images??'—')+')',
+    'Ya procesadas: '+(scan.known||0), 'Reutilizadas: '+(scan.reused||0),
+    'Pendientes por límite: '+(scan.skipped||0), 'Contactos OCR: '+(scan.ocr_contacts||0),
+    'Enlaces QR: '+(scan.qr_links||0), 'Errores de lectura: '+(scan.image_errors||0),
+    (scan.elapsed??'—')+' s'
+  ].join(' · ');
 }
 if($('scanStats'))showScan(JSON.parse($('scanStats').dataset.initial));
 if(document.body.dataset.busy==='1'){

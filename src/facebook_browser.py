@@ -1,74 +1,58 @@
-
+"""Perfiles persistentes e independientes de Chromium para Facebook."""
+import argparse
 import os
 from pathlib import Path
-
-from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
+from src.database import DATA_DIR
 
-# ==========================================
-# CONFIGURACIÓN
-# ==========================================
-
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-PROFILE_DIR = PROJECT_DIR / "data" / "facebook_profile"
-
-load_dotenv(PROJECT_DIR / ".env")
-
-FACEBOOK_EMAIL = os.getenv("FACEBOOK_EMAIL")
-FACEBOOK_PASSWORD = os.getenv("FACEBOOK_PASSWORD")
-
+PROFILE_DIR = Path(os.environ.get("FACEBOOK_PROFILE_ROOT", DATA_DIR)) / "facebook_profile"
 FACEBOOK_URL = "https://www.facebook.com/"
 
 
-# ==========================================
-# VALIDAR CONFIGURACIÓN
-# ==========================================
-
-def validate_configuration():
-
-    if not FACEBOOK_EMAIL:
-        raise ValueError("Falta FACEBOOK_EMAIL en el archivo .env")
-
-    if not FACEBOOK_PASSWORD:
-        raise ValueError("Falta FACEBOOK_PASSWORD en el archivo .env")
+def account_number(value):
+    raw = str(value)
+    if not (raw.isascii() and raw.isdecimal() and 1 <= len(raw) <= 4 and raw[0] != "0"):
+        raise ValueError("Usa un número de cuenta del 1 al 9999, sin ceros iniciales.")
+    return int(raw)
 
 
-# ==========================================
-# VERIFICAR SESIÓN
-# ==========================================
+def profile_dir(account=1):
+    number = account_number(account)
+    return PROFILE_DIR if number == 1 else PROFILE_DIR.with_name(f"facebook_profile_{number}")
 
-def check_facebook_session():
 
-    validate_configuration()
+def accounts():
+    numbers = {1, 2}
+    for path in PROFILE_DIR.parent.glob("facebook_profile_*"):
+        if path.is_dir():
+            try:
+                numbers.add(account_number(path.name.removeprefix("facebook_profile_")))
+            except ValueError:
+                continue
+    return sorted(numbers)
 
-    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
 
+def add_account_argument(parser):
+    parser.add_argument("--account", type=account_number, default=1,
+                        help="Número de perfil local de Facebook (predeterminado 1)")
+
+
+def check_facebook_session(account=1):
+    folder = profile_dir(account)
     with sync_playwright() as playwright:
-
         context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(PROFILE_DIR),
-            headless=False, no_viewport=True, args=["--start-maximized"]
+            user_data_dir=str(folder), headless=False, no_viewport=True, args=["--start-maximized"]
         )
-
-        page = context.pages[0] if context.pages else context.new_page()
-
-        page.goto(
-            FACEBOOK_URL,
-            wait_until="domcontentloaded"
-        )
-
-        page.wait_for_timeout(000)
-
-        print("\nComprueba el estado de tu sesión en Facebook.")
-        print("Si necesitas iniciar sesión, hazlo manualmente.")
-        input("\nPresiona ENTER cuando hayas terminado de revisar Facebook... ")
-        # Esperar 3 segundos antes de cerrar el navegador.
-        page.wait_for_timeout(3000)
-
-        print("\nVerificación finalizada.")
-
-        context.close()
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(FACEBOOK_URL, wait_until="domcontentloaded")
+            print(f"Cuenta {account}. Inicia sesión directamente en Chromium si es necesario.")
+            input("Presiona ENTER para cerrar el navegador... ")
+        finally:
+            context.close()
 
 
 if __name__ == "__main__":
-    check_facebook_session()
+    parser = argparse.ArgumentParser()
+    add_account_argument(parser)
+    check_facebook_session(parser.parse_args().account)
