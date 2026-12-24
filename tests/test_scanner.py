@@ -22,6 +22,26 @@ class ScannerTests(unittest.TestCase):
         save_groups([group], "Motos", "Cancun", self.path)
         self.group, = groups_due_today(self.path)
 
+    @patch("src.group_scanner.monotonic", side_effect=[0, 2.6])
+    def test_feed_recovery_uses_remaining_budget(self, clock):
+        from src.group_scanner import wait_for_feed, SearchTimeout
+        content = MagicMock()
+        content.first.wait_for.side_effect = [SearchTimeout("slow"), None]
+        wait_for_feed(self.page, content, 35000)
+        self.page.evaluate.assert_called_once()
+        content.first.wait_for.assert_called_with(timeout=32400)
+
+    def test_ready_feed_does_not_scroll(self):
+        from src.group_scanner import wait_for_feed
+        wait_for_feed(self.page, MagicMock(), 35000)
+        self.page.evaluate.assert_not_called()
+
+    def test_scroll_budget_is_bounded(self):
+        from src.group_scanner import advance_feed
+        for idle, limit in [(0, 1800), (1, 2400), (8, 3000)]:
+            advance_feed(self.page, None, 120, idle)
+            self.assertEqual(self.page.evaluate.call_args.args[1][1:], [120, limit])
+
     def test_url(self):
         self.assertEqual(permalink(self.page.url + "permalink/456/?ref=x", "123"),
                          self.page.url + "posts/456/")

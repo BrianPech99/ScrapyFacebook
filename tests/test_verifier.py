@@ -32,6 +32,8 @@ class VerifierTests(unittest.TestCase):
             preview.return_value = (ACTIVE, "Grupo", "Vista previa")
             verify("new", db)
             verify("new", db)
+            launch = playwright.return_value.__enter__.return_value.chromium.launch
+            launch.assert_called_once_with(channel="chromium", headless=True)
             self.assertEqual(preview.call_count, 1)
             preview.return_value = (UNKNOWN, None, "Sin datos")
             verify("previous", db)

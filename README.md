@@ -22,12 +22,22 @@ Inicia Docker Desktop con el motor Linux y abre una terminal nueva de PowerShell
 ```powershell
 docker compose up -d --build
 docker compose ps
-docker compose exec panel cat /tmp/desktop-key
+docker compose exec panel cat /tmp/desktop-key-1
+docker compose exec panel cat /tmp/desktop-key-2
 ```
 
 1. Espera a que el servicio `panel` indique `healthy`. Si tarda en iniciar, revisa `docker compose logs --tail 40 panel`.
-2. Abre [noVNC](http://127.0.0.1:7900/vnc.html), pulsa **Conectar** e introduce la clave del último comando. La clave cambia con cada arranque. Mantén ambos puertos limitados a este equipo.
-3. En [Buscar grupos](http://127.0.0.1:5051/buscar), elige el número de cuenta y pulsa **Revisar sesión**. Inicia sesión en Chromium dentro de noVNC y cierra esa pestaña de Chromium al terminar. Repite el proceso con los demás perfiles. Usa Alt+Tab dentro del escritorio para cambiar de ventana.
+2. Abre el escritorio correspondiente, pulsa **Conectar** y usa su clave. Las claves cambian al arrancar el contenedor. Mantén los puertos limitados al equipo local.
+3. En [Buscar grupos](http://127.0.0.1:5051/buscar), elige el número de cuenta y pulsa **Revisar sesión**. Inicia sesión en su escritorio y cierra la pestaña de Chromium al terminar. Repite el proceso para cada cuenta.
+
+| Cuenta | Escritorio virtual | Clave dentro del contenedor |
+| --- | --- | --- |
+| 1 | [noVNC 7900](http://127.0.0.1:7900/vnc.html) | `/tmp/desktop-key-1` (también `/tmp/desktop-key`) |
+| 2 | [noVNC 7901](http://127.0.0.1:7901/vnc.html) | `/tmp/desktop-key-2` |
+
+Cada cuenta usa su propio Xvfb y Openbox para evitar que Chromium se superponga a la otra ventana. Los escritorios comparten el contenedor, SQLite y el motor OCR. La selección de pantalla se aplica también a la búsqueda y al menú de consola. Windows nativo conserva su escritorio normal.
+
+Para habilitar una tercera cuenta, cambia `FB_DESKTOPS` a `"3"` y añade `- "127.0.0.1:7902:7902"` en `ports` de `compose.yaml`. Aplica los cambios con `docker compose up -d --build`. El escritorio de la cuenta N usa el puerto 7899 + N y la clave `/tmp/desktop-key-N`. Cada escritorio consume memoria incluso en reposo. Los perfiles guardados permanecen en el volumen aunque reduzcas el número de escritorios.
 
 ### Operación y almacenamiento
 
@@ -98,19 +108,32 @@ Mientras se ejecuta el escaneo, el panel muestra el grupo, la frase, las invitac
 
 ### Prueba con imágenes de cinco grupos
 
-En **Escáner**, selecciona manualmente cinco grupos públicos guardados, elige **Recorrer el muro**, activa QR y OCR y fija el límite en 10 imágenes por grupo. Se analizarán como máximo 50 imágenes nuevas o pendientes. Las lecturas recuperadas íntegramente del historial no consumen ese límite, así que el total de imágenes encontradas puede ser mayor. El recorrido puede terminar antes si se agotan las publicaciones o se alcanza otro límite.
+1. En **Escáner**, marca dos cuentas con sesión iniciada y selecciona los cinco grupos públicos guardados.
+2. Elige **Recorrer el muro**, activa **Completar una muestra**, QR y OCR, y fija 10 imágenes por grupo y 2 reintentos.
+3. Inicia el lote. Una muestra completa suma 50 imágenes contadas por grupo. Un mismo archivo puede aparecer en varios grupos y requerir una sola lectura.
+4. Para comprobar la reutilización, repite la selección sin forzar el análisis ni borrar el historial. Compara las imágenes encontradas, analizadas y reutilizadas. Facebook puede cambiar el orden y el contenido del muro entre recorridos.
+
+Sin **Completar una muestra**, el límite de 10 se aplica a las imágenes que se intentan analizar. Las recuperadas íntegramente del historial no consumen ese cupo. En ambos modos el recorrido puede terminar antes si se agotan las publicaciones o se alcanza otro límite.
+
+### Navegación y tiempos de espera
+
+Después de confirmar que el grupo es público, el escáner espera hasta 2.5 segundos a que aparezca contenido en el muro. Si sigue vacío, intenta acercarlo a la pantalla sin reiniciar el plazo de carga. El avance se ajusta a la posición de la última tarjeta con contenido y se limita a dos alturas de pantalla desde la posición de referencia.
+
+Después de desplazarse, el navegador comprueba cada 150 ms si aparecieron textos o imágenes cargadas. La espera termina al detectar cambios. El plazo inicial de 1.8 segundos aumenta hasta 3 segundos si no hay novedades. El tiempo real puede ser mayor cuando el navegador está ocupado.
 
 ### Historial de imágenes SHA-256
 
-SQLite conserva el SHA-256 de los bytes de cada captura, las publicaciones de origen y los enlaces del último análisis correcto por método. El historial empieza con el primer escaneo tras la actualización. Una imagen redimensionada o recomprimida puede generar otro hash.
+SQLite conserva el SHA-256 de los bytes de la imagen recibida de Facebook antes de convertirla para OCR o QR, las publicaciones de origen y los enlaces del último análisis correcto por método. El navegador reutiliza la respuesta de red sin otra descarga. Cambiar la URL o el tamaño en pantalla conserva el hash si los bytes son idénticos. Facebook puede recomprimir el archivo del autor y generar otro hash.
+
+El panel distingue **Originales** de **Capturas**. Se usa una captura de respaldo si falta la respuesta, falla su validación o supera 12 MiB o 16 megapíxeles. El historial de capturas anteriores se conserva. La primera lectura del archivo recibido puede requerir otro análisis aunque ya exista una captura.
 
 Al repetir una búsqueda o cambiar de grupo, el escáner reutiliza las lecturas correctas, incluso las vacías. Si activas OCR después de usar QR, solo se ejecuta OCR. Un fallo deja pendiente ese método para el siguiente recorrido y conserva el resultado anterior si existe. Para repetir los métodos activos usa **Forzar nuevo análisis** en el panel o el menú, o añade `--force-images` en consola. La opción dura un escaneo.
 
-El cupo se consume al intentar analizar una imagen, aunque se ejecuten dos métodos o falle la lectura. Incluso al agotarlo, se siguen consultando las capturas visibles para recuperar resultados conocidos. El valor 0 omite también el historial.
+El cupo se consume al intentar analizar una imagen, aunque se ejecuten dos métodos o falle la lectura. Incluso al agotarlo, se siguen consultando las imágenes visibles para recuperar resultados conocidos. El valor 0 omite también el historial.
 
 Los contadores se acumulan por grupo y cuentan cada hash una vez dentro del grupo. Una misma imagen en dos publicaciones conserva ambas fuentes. Volver a ver la misma tarjeta durante el desplazamiento no aumenta las apariciones.
 
-- **Encontradas** incluye todas las capturas distintas. **Analizadas** incluye intentos nuevos, parciales y forzados. **Nuevas** cuenta las analizadas sin una lectura correcta previa.
+- **Encontradas** incluye todas las imágenes distintas. **Analizadas** incluye intentos nuevos, parciales y forzados. **Nuevas** cuenta las analizadas sin una lectura correcta previa.
 - **Ya procesadas** tenía todos los métodos solicitados completos al llegar. **Reutilizadas** recuperó al menos un resultado guardado, incluso vacío. Estos contadores pueden coincidir. **Pendientes por límite** indica cuántas requerían análisis y quedaron sin cupo.
 - **Contactos OCR** y **enlaces QR** cuentan cada URL una vez por imagen y método, incluidas las recuperadas. Los contactos e invitaciones nuevos se calculan por separado. Los errores incluyen fallos de captura, apertura y reconocimiento. El tiempo en segundos corresponde al lote.
 
@@ -143,7 +166,7 @@ La clasificación automática usa palabras y emojis del nombre verificado. Da pr
 
 En la opción 10, elige 1 para revisar todas las invitaciones únicas de grupos registrados, 2 para comprobar las pendientes o 3 para volver a consultar las anteriores. Las opciones 4 y 5 filtran por estado, 6 muestra el resumen y 7 busca por nombre. Usa 0 para volver.
 
-El verificador utiliza Chromium en segundo plano y un contexto independiente por invitación. Solo lee la vista previa pública, sin iniciar sesión, abrir la aplicación ni solicitar acceso. Un nombre que coincide con el título de la vista previa y el texto de invitación permite clasificarla como probablemente activa. Esto no garantiza el ingreso. Solo un aviso explícito de invalidez o restablecimiento se clasifica como inválido. Una página genérica queda indeterminada.
+El verificador abre Chromium completo en segundo plano con un contexto independiente por invitación. Es compatible con la instalación de Docker que usa `--no-shell`. Solo lee la vista previa pública, sin iniciar sesión, abrir la aplicación ni solicitar acceso. Un nombre que coincide con el título de la vista previa y el texto de invitación permite clasificarla como probablemente activa. Esto no garantiza el ingreso. Solo un aviso explícito de invalidez o restablecimiento se clasifica como inválido. Una página genérica queda indeterminada.
 
 Cada consulta actualiza SQLite y al finalizar se regenera `data/exports/invitaciones_unicas.csv` con el último nombre confirmado, estado, fecha UTC, número de consultas y motivo. Si una revisión posterior no muestra nombre, se conserva el último conocido. La revisión es manual y no elimina enlaces.
 
@@ -180,15 +203,23 @@ El menú permite listar registros, buscar por plataforma, grupo, texto o URL, y 
 
 ## Escaneo simultáneo de grupos
 
-Inicia sesión por separado en cada perfil. En **Escáner**, marca las cuentas que participarán y selecciona los grupos. El panel muestra cuántos corresponden a cada cuenta y su progreso. En la consola usa la opción **12** y escribe `1,2,3`. La primera cuenta se usa para buscar grupos y revisar la sesión.
+Inicia sesión por separado en cada perfil. En **Escáner**, marca las cuentas, los grupos y el máximo de reintentos. En la consola usa **12** y escribe `1,2`. La primera cuenta se usa para buscar grupos y revisar la sesión.
 
 ```powershell
-python -m src.group_scanner --accounts 1 2 3 --groups 8 --all-invites
+python -m src.group_scanner --accounts 1 2 --groups 5 --images 10 --ocr --sample --retries 2
 ```
 
-El límite de grupos es global. Los ocho grupos se reparten en orden (1, 4, 7), (2, 5, 8) y (3, 6). Cada grupo se asigna una vez dentro del lote, con todas sus frases. Solo se abren perfiles con trabajo. Los límites de imágenes siguen siendo por grupo. El OCR compartido procesa una imagen a la vez mientras los navegadores trabajan en paralelo. Los CSV se exportan al finalizar el lote.
+La opción `--groups` limita el lote completo de pendientes. Para elegir cinco grupos concretos, usa **Seleccionar varios grupos** en el panel. El modo **Recorrer el muro → Completar una muestra** cuenta las imágenes distintas de cada grupo, incluidas las recuperadas del historial. Sin `--sample`, el cupo solo limita el trabajo de los lectores. Encontrar menos imágenes que el máximo es normal fuera del modo de muestra.
 
-Si se cierra un navegador, sus grupos sin revisar cuentan como incompletos y no se transfieren automáticamente. Evita iniciar otro lote independiente desde la consola con los mismos grupos. El reparto se coordina dentro de una ejecución.
+### Cola dinámica e hilos
+
+Cada cuenta activa conserva su hilo, navegador y escritorio. Al terminar un grupo, el hilo toma el siguiente de una cola compartida en memoria. Los grupos se deduplican por ID dentro del lote y solo un hilo puede trabajar en cada grupo a la vez. El número final de grupos por cuenta depende de la velocidad de cada recorrido. Con OCR activo, los navegadores envían los bytes de las imágenes a una cola compartida. Un único hilo procesa SHA-256, historial, QR y OCR en orden. Solo se transfieren bytes y referencias de publicación, nunca objetos de Playwright. El panel contabiliza los grupos una vez al finalizar, incluso si hubo varios intentos. La exportación se realiza al acabar el lote.
+
+La cola admite hasta cuatro tareas de imagen en total, incluida la que se está procesando. Si se llena, el navegador espera hasta que haya espacio. Al finalizar el muro o una frase, cada navegador espera sus propios resultados y vincula los enlaces a todas sus publicaciones antes de guardar. Los reintentos conservan la caché del grupo. Con solo QR o en **Primera invitación** la lectura es síncrona para evitar esperar a un recorrido completo.
+
+Los tiempos de espera, algunos errores de red, la falta de publicaciones verificables y las muestras incompletas devuelven el grupo al final de la cola. Se admiten de 0 a 3 reintentos adicionales (2 por defecto), con esperas mínimas de 2, 4 y 8 segundos desde cada fallo. Cada reintento abre otra pestaña y amplía la espera del muro de 35 a 60 segundos. El siguiente intento puede corresponder a otra cuenta y conserva los hashes registrados y el cupo del grupo. En una muestra parcial se omiten las publicaciones con imágenes ya contabilizadas y se permiten al menos seis iteraciones sin novedades en el reintento. Un grupo sin suficientes imágenes puede terminar incompleto.
+
+Si se cierra un navegador, las demás cuentas pueden tomar el trabajo pendiente. El lote no se reanuda automáticamente si se detiene el proceso. Evita iniciar otros lotes sobre los mismos grupos desde la consola mientras se ejecuta el panel.
 
 ## Buscar grupos en Facebook
 
@@ -284,7 +315,7 @@ En Windows, con el entorno virtual activo, ejecuta `python -m unittest discover 
 docker compose run --rm --no-deps -v /app/data -v /profiles panel python -m unittest discover -s tests -v
 ```
 
-Las pruebas cubren extracción de enlaces, migración de SQLite, persistencia de resultados por método, perfiles independientes, reparto de grupos, errores parciales y progreso del panel.
+Las pruebas cubren extracción de enlaces, migración de SQLite, reutilización de bytes idénticos con distintas URL, capturas de respaldo, perfiles independientes, reparto dinámico, esperas del muro, reintentos, cola de OCR, verificación de invitaciones y progreso del panel.
 
 ### Prueba manual en Facebook
 

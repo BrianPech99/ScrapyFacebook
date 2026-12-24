@@ -41,7 +41,7 @@ def read_card(card, slug, images=None):
     href = timestamp.evaluate("a => a.href")
     url = permalink(href, slug)
     if not url:
-        timestamp.hover(timeout=1800)
+        timestamp.hover(timeout=6500)
         for _ in range(5):
             url = permalink(timestamp.evaluate("a => a.href"), slug)
             if url:
@@ -51,7 +51,7 @@ def read_card(card, slug, images=None):
         return None
     for button in (message.query_selector_all('[role=button]') if message else []):
         if button.inner_text().strip() == "Ver más":
-            button.click(timeout=1800)
+            button.click(timeout=6500)
             message = card.query_selector(MESSAGE)
             break
     text = message_text(message) if message else ""

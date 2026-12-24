@@ -102,7 +102,8 @@ def verify(mode="all", db_path=DATABASE_PATH, progress=None):
         return "Sin invitaciones para esta selección."
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
+            # Docker instala Chromium completo con --no-shell.
+            browser = p.chromium.launch(channel="chromium", headless=True)
             try:
                 for index, link in enumerate(links, 1):
                     result = preview(browser, link)

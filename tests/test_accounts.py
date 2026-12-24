@@ -17,6 +17,16 @@ class AccountTests(unittest.TestCase):
                 self.assertEqual(browser.accounts(), [1, 2, 3])
                 self.assertFalse(original.exists())
 
+    def test_independent_desktops(self):
+        with patch.dict(browser.os.environ, FB_DESKTOPS="2", DISPLAY=":99"):
+            self.assertEqual(browser.desktop_options(2)["env"]["DISPLAY"], ":100")
+            self.assertEqual(browser.desktop_options(1)["env"]["DISPLAY"], ":99")
+            self.assertEqual(browser.os.environ["DISPLAY"], ":99")
+            with self.assertRaises(ValueError):
+                browser.desktop_options(3)
+        with patch.dict(browser.os.environ, FB_DESKTOPS=""):
+            self.assertEqual(browser.desktop_options(3), {})
+
     def test_invalid_profile(self):
         for value in ("", "0", -1, "01", "10000", "../data", "2/3", "a"):
             with self.assertRaises(ValueError):

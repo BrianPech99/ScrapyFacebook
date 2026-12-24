@@ -16,6 +16,16 @@ def account_number(value):
     return int(raw)
 
 
+def desktop_options(account):
+    """Configura solo el proceso hijo, sin cambiar DISPLAY en otros hilos."""
+    if not os.environ.get("FB_DESKTOPS"):
+        return {}
+    number = account_number(account)
+    if number > int(os.environ["FB_DESKTOPS"]):
+        raise ValueError(f"Cuenta {number} sin escritorio. Amplía FB_DESKTOPS y los puertos en Compose.")
+    return {"env": dict(os.environ, DISPLAY=f":{98 + number}")}
+
+
 def profile_dir(account=1):
     number = account_number(account)
     return PROFILE_DIR if number == 1 else PROFILE_DIR.with_name(f"facebook_profile_{number}")
@@ -41,7 +51,7 @@ def check_facebook_session(account=1):
     folder = profile_dir(account)
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(folder), headless=False, no_viewport=True, args=["--start-maximized"]
+            user_data_dir=str(folder), **desktop_options(account), headless=False, no_viewport=True, args=["--start-maximized"]
         )
         try:
             page = context.pages[0] if context.pages else context.new_page()

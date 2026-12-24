@@ -91,9 +91,10 @@ if ($('mode')) {
     const profiles=[...form.querySelectorAll('[name=account]:checked')];
     const due=Number(scope.dataset.due);
     const count=single?1:scope.value==='manual'?n:scope.value==='all'?due:Math.min(due,Math.max(0,Number(limit.value)));
-    $('allocation').textContent=profiles.length ? profiles.map((box,i)=>
-      'Cuenta '+box.value+' · '+(Math.floor(count/profiles.length)+(i<count%profiles.length?1:0))+' grupos'
-    ).join(' / ') : 'Elige al menos una cuenta.';
+    $('allocation').textContent=profiles.length ?
+      count+' grupos en cola · Hasta '+Math.min(count,profiles.length)+' cuentas simultáneas' :
+      'Elige al menos una cuenta.';
+    $('sampleOption').hidden=form.elements.sample.disabled=mode.value!=='feed';
     submit.disabled=(!manual.hidden && n===0) || !profiles.length;
     form.elements.terms.disabled=mode.value==='feed';
     form.elements.terms.required=mode.value==='custom';
@@ -113,13 +114,14 @@ function showScan(scan) {
   $('scanCount').textContent=scan.done+' de '+scan.total+' grupos procesados';
   const workers=Object.entries(scan.workers||{});
   $('scanCurrent').textContent=workers.length ? workers.map(([id,w])=>
-    'Cuenta '+id+' · '+w.done+'/'+w.total+(w.group?' · '+w.group+' · '+w.term:'')+
+    'Cuenta '+id+' · '+w.done+' terminados · '+(w.retries||0)+' reintentos'+(w.group?' · '+w.group+' · '+w.term:'')+
     (w.errors?' · '+w.errors+' con error · '+w.last_error:'')
   ).join(' | ') : scan.group?'Grupo actual: '+scan.group:'';
-  $('scanTerm').textContent=workers.length?'':scan.terms?'Frase '+scan.position+'/'+scan.terms+': '+scan.term:scan.term;
+  $('scanTerm').textContent=workers.length?workers.filter(([,w])=>!w.group && w.term).map(([id,w])=>'Cuenta '+id+' · '+w.term).join(' | '):scan.terms?'Frase '+scan.position+'/'+scan.terms+': '+scan.term:scan.term;
   $('scanNew').textContent='Invitaciones nuevas: '+scan.new+' · Contactos nuevos: '+(scan.direct||0);
   $('scanErrors').textContent='Con error: '+scan.errors;
   $('scanImages').textContent=[
+    'Originales: '+(scan.originals||0), 'Capturas: '+(scan.screenshots||0),
     'Imágenes encontradas: '+(scan.found??scan.images??0),
     'Analizadas: '+(scan.images||0)+' (nuevas: '+(scan.new_images??'—')+')',
     'Ya procesadas: '+(scan.known||0), 'Reutilizadas: '+(scan.reused||0),

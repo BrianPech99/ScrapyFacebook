@@ -3,17 +3,22 @@ services:
     build: .
     init: true
     shm_size: 1gb
+    # Xvfb necesita un directorio temporal limpio después de apagar Docker Desktop.
+    tmpfs:
+      - /tmp:mode=1777
     environment:
+      FB_DESKTOPS: "2"
       FACEBOOK_PROFILE_ROOT: /profiles
       PANEL_HOST: 0.0.0.0
     ports:
       - "127.0.0.1:5051:5050"
       - "127.0.0.1:7900:7900"
+      - "127.0.0.1:7901:7901"
     volumes:
       - registros:/app/data
       - perfiles:/profiles
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:5050/estado', timeout=3); u.urlopen('http://127.0.0.1:7900/vnc.html', timeout=3)"]
+      test: ["CMD", "python", "-c", "import os, urllib.request as u; u.urlopen('http://127.0.0.1:5050/estado', timeout=3); [u.urlopen(f'http://127.0.0.1:{7900+i}/vnc.html',timeout=3) for i in range(int(os.environ['FB_DESKTOPS']))]"]
       interval: 15s
       timeout: 8s
       start_period: 25s

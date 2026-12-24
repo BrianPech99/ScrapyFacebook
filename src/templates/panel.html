@@ -116,10 +116,12 @@
 <label for="{{key}}" class="form-check-label mb-0">{{label}}</label></div>
 {% endfor %}
 {% if page!='ajustes' %}
+<label>Reintentos por grupo<input class="form-control" type="number" name="retries" min="0" max="3" value="2" required></label>
+<label id="sampleOption" hidden><input type="checkbox" name="sample" value="1"> Completar una muestra por grupo, incluyendo imágenes del historial</label>
 <label><input type="checkbox" name="force_images" value="1"> Forzar nuevo análisis en este escaneo</label>
 {% endif %}
 {{num('images','Máximo de imágenes a analizar por grupo',0)}}
-<small>Las lecturas recuperadas íntegramente del historial no consumen cupo. El límite se comparte entre todas las frases. Usa 0 para omitir imágenes. El OCR tarda más y puede confundir caracteres. Revisa sus enlaces en la publicación de origen.</small>
+<small>Salvo en el modo de muestra, las lecturas recuperadas íntegramente del historial no consumen cupo. El límite se comparte entre todas las frases. Usa 0 para omitir imágenes. El OCR tarda más y puede confundir caracteres. Revisa sus enlaces en la publicación de origen.</small>
 </fieldset>{% endif %}
 {{btn('Guardar cambios','save') if page=='ajustes' else btn('Buscar grupos','search') if page=='buscar' else btn('Iniciar escaneo')}}</form>
 <div>{% if page=='buscar' %}<section class="box pad"><h2>Sesión de Facebook</h2><p>La cuenta 1 conserva tu sesión original. Para agregar otra, elige un número nuevo. Inicia sesión en Chromium y cierra la pestaña al terminar.</p>

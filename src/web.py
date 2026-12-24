@@ -15,7 +15,7 @@ from src import manager, whatsapp_verifier
 from src.categories import reclassify, classify_name, RULES
 from src.database import (connect_database, initialize_database, groups_due_today,
                           DATA_DIR, INPUT_PATH)
-from src.facebook_browser import profile_dir, account_number, accounts, FACEBOOK_URL
+from src.facebook_browser import desktop_options, profile_dir, account_number, accounts, FACEBOOK_URL
 from src.facebook_search import search_public_groups
 from src.group_extractor import export_groups
 from src.importer import import_publications_csv
@@ -111,7 +111,7 @@ def run_task(action, form, progress):
                                     opts["limit"], interactive=False, account=account)
     if action == "sesion":
         with sync_playwright() as p:
-            ctx = p.chromium.launch_persistent_context(str(profile_dir(account)), headless=False,
+            ctx = p.chromium.launch_persistent_context(str(profile_dir(account)), **desktop_options(account), headless=False,
                     no_viewport=True, args=["--start-maximized"])
             try:
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
@@ -172,6 +172,14 @@ def run_task(action, form, progress):
         args.extend(["--accounts", *map(str, profiles)])
     else:
         args.extend(["--account", str(profiles[0])])
+    retries = int(form.get("retries", 2))
+    if not 0 <= retries <= 3:
+        raise ValueError("Elige entre 0 y 3 reintentos.")
+    args.extend(["--retries", str(retries)])
+    if mode == "feed" and form.get("sample") == "1":
+        if not opts["images"] or not (opts["ocr"] or opts["qr"]):
+            raise ValueError("Activa la lectura de imágenes para completar la muestra.")
+        args.append("--sample")
     if form.get("force_images") == "1":
         args.append("--force-images")
     if opts["ocr"]:

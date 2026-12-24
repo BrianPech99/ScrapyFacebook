@@ -1,5 +1,5 @@
 
-from src.facebook_browser import FACEBOOK_URL, profile_dir, add_account_argument
+from src.facebook_browser import desktop_options, FACEBOOK_URL, profile_dir, add_account_argument
 import argparse
 
 from src.database import save_groups, SCREENSHOTS
@@ -178,7 +178,7 @@ def search_public_groups(keyword, location, limit=10, interactive=True, account=
     with sync_playwright() as playwright:
 
         context = playwright.chromium.launch_persistent_context(
-            user_data_dir=str(profile_dir(account)),
+            user_data_dir=str(profile_dir(account)), **desktop_options(account),
             headless=False,
             no_viewport=True,
             args=["--start-maximized"]

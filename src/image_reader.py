@@ -1,6 +1,10 @@
 """Lectura local de imágenes visibles. Cada instancia corresponde a un grupo."""
 from functools import lru_cache
-from threading import Lock
+from collections import OrderedDict
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock, BoundedSemaphore
+from time import monotonic
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -69,12 +73,44 @@ def links_in(text):
     return extract_whatsapp_group_links(text) + extract_direct_links(text)
 
 
+class ImageQueue:
+    """Un consumidor por lote. El límite incluye la captura en curso."""
+    def __init__(self, capacity=4):
+        if capacity < 1:
+            raise ValueError("Capacidad de imágenes inválida")
+        self.slots = BoundedSemaphore(capacity)
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr")
+
+    def submit(self, reader, data, url):
+        start = monotonic()
+        self.slots.acquire()
+        reader.backpressure += monotonic() - start
+        try:
+            task = self.pool.submit(reader.read, data, url)
+        except BaseException:
+            self.slots.release()
+            raise
+        task.add_done_callback(lambda _: self.slots.release())
+        return task
+
+    def close(self):
+        self.pool.shutdown(wait=True)
+
+
 class ImageReader:
     def __init__(self, limit=DEFAULT_LIMIT, qr=True, ocr=False, db_path=None, force=False):
         self.db_path = db_path
         if db_path is not None:
             initialize_database(db_path)
         self.force = force
+        self.queue = None
+        self.captured = set()
+        self.deferred = {}
+        self.tasks = []
+        self.capture_errors = 0
+        self.backpressure = self.drain_seconds = 0.0
+        self.sample = False
+        self.previous_posts = set()
         self.new_images = self.analyzed = self.known = self.reused = self.skipped = 0
         self.qr_links = set()
         self.limit = limit
@@ -85,6 +121,8 @@ class ImageReader:
             self.methods.append(("OCR", ocr_text))
         self.cache = {}
         self.urls = {}
+        self.responses = OrderedDict()
+        self.origins = {}
         self.errors = 0
         self.card_keys = set()
         self.sources = {}
@@ -94,11 +132,82 @@ class ImageReader:
     def enabled(self):
         return bool(self.methods and self.limit > 0)
 
+    @property
+    def sample_complete(self):
+        return self.sample and self.image_count >= self.limit
+
+    @property
+    def image_count(self):
+        return len(self.captured) if self.queue else len(self.cache)
+
+    def flush(self, posts=None):
+        """El hilo del navegador incorpora los enlaces antes de guardar el lote."""
+        if not self.tasks and not self.deferred:
+            return
+        start = monotonic()
+        tasks, self.tasks = self.tasks, []
+        try:
+            for task in tasks:
+                task.result()
+        finally:
+            self.drain_seconds += monotonic() - start
+        for url, keys in self.deferred.items():
+            post = posts.get(url) if posts is not None else None
+            for key in keys:
+                self.add_source(key, url)
+                if post is not None:
+                    for link, method in self.cache[key].items():
+                        if link not in post["post_text"]:
+                            post["post_text"] = (post["post_text"] + f"\n[{method}] {link}").strip()
+        self.deferred.clear()
+
+    @contextmanager
+    def listen(self, page):
+        if not self.enabled:
+            yield
+            return
+
+        def remember(response):
+            if response.status == 200 and response.request.resource_type == "image":
+                url = response.url.partition("#")[0]
+                self.urls.pop(url, None)
+                self.responses[url] = response
+                self.responses.move_to_end(url)
+                if len(self.responses) > 256:
+                    self.responses.popitem(last=False)
+
+        page.on("response", remember)
+        try:
+            yield
+        finally:
+            self.responses.clear()
+            self.urls.clear()
+            page.remove_listener("response", remember)
+
+    def original(self, url):
+        response = self.responses.get(url)
+        if response is None:
+            return None
+        try:
+            limit = 12 * 1024 * 1024
+            if int(response.headers.get("content-length", 0)) <= limit:
+                data = response.body()
+                if len(data) <= limit:
+                    with Image.open(BytesIO(data)) as image:
+                        if image.width * image.height <= 16_000_000:
+                            image.verify()
+                            return data
+        except (Error, OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+            pass
+        return None
+
     def stats(self):
         return dict(found=len(self.cache), images=self.analyzed, new_images=self.new_images,
+                    originals=sum(self.origins.values()),
+                    screenshots=len(self.origins) - sum(self.origins.values()),
                     known=self.known, reused=self.reused, skipped=self.skipped,
                     ocr_contacts=len(self.phone_links), qr_links=len(self.qr_links),
-                    image_errors=self.errors)
+                    image_errors=self.errors + self.capture_errors)
 
     def history(self, key):
         if self.db_path is None:
@@ -183,9 +292,11 @@ class ImageReader:
     def card_links(self, card, post_url):
         found = {}
         self.card_keys = set()
-        if not self.enabled:
+        if not self.enabled or post_url in self.previous_posts:
             return found
         for photo in card.query_selector_all(PHOTO):
+            if self.sample_complete:
+                break
             try:
                 src = photo.evaluate("""img => {
                     const r=img.getBoundingClientRect();
@@ -196,14 +307,26 @@ class ImageReader:
                 }""")
                 if not src:
                     continue
+                src = src.partition("#")[0]
                 if src not in self.urls:
-                    data = photo.screenshot(timeout=2500, scale="css")
-                    self.read(data, post_url)
-                    self.urls[src] = sha256(data).digest()
+                    original = self.original(src)
+                    data = original or photo.screenshot(timeout=2500, scale="css")
+                    key = sha256(data).digest()
+                    self.origins.setdefault(key, original is not None)
+                    if self.queue:
+                        if key not in self.captured:
+                            self.tasks.append(self.queue.submit(self, data, post_url))
+                            self.captured.add(key)
+                    else:
+                        self.read(data, post_url)
+                    self.urls[src] = key
                 key = self.urls[src]
                 self.card_keys.add(key)
-                self.add_source(key, post_url)
-                found.update(self.cache[key])
+                if self.queue:
+                    self.deferred.setdefault(post_url, {})[key] = None
+                else:
+                    self.add_source(key, post_url)
+                    found.update(self.cache[key])
             except (Error, OSError, ValueError):
-                self.errors += 1
+                self.capture_errors += 1
         return found

@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from src.processor import process_publication
-from src.database import count_records, get_all_links
+from src.database import count_records
 
 
 class TestProcessor(unittest.TestCase):
